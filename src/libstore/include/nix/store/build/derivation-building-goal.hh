@@ -105,7 +105,12 @@ private:
      * @param canBuildLocally Whether we could start a local build right
      * now, which the hook uses to decide whether to postpone.
      */
-    HookReply tryBuildHook(const DerivationOptions<StorePath> & drvOptions, bool canBuildLocally);
+    Co<HookReply> tryBuildHook(const DerivationOptions<StorePath> & drvOptions, bool canBuildLocally);
+
+#ifndef _WIN32
+    std::unique_ptr<HookInstance> hookAccepted;
+    std::string hookMachineName;
+#endif
 
     BuildError logLimitExceeded();
 
