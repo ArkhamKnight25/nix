@@ -265,6 +265,21 @@ void Worker::run(const Goals & _topGoals)
         std::rethrow_exception(runError);
 }
 
+void Worker::waitForHook(GoalPtr goal)
+{
+    goal->trace("wait for the build hook");
+    addToWeakGoals(wantingHook, goal);
+}
+
+void Worker::releaseHook()
+{
+    hookBusy = false;
+    for (auto & i : wantingHook)
+        if (auto goal = i.lock())
+            wakeUp(goal);
+    wantingHook.clear();
+}
+
 bool Worker::pathContentsGood(const StorePath & path)
 {
     auto i = pathContentsGoodCache.find(path);

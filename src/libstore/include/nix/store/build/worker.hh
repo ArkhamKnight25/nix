@@ -251,6 +251,15 @@ public:
      */
     AsyncSemaphore substitutionSemaphore;
 
+    /** All are woken: a single one may no longer want the hook, and would never release it. */
+    WeakGoals wantingHook;
+
+    bool hookBusy = false;
+
+    void waitForHook(GoalPtr goal);
+
+    void releaseHook();
+
     const Activity act;
     const Activity actDerivations;
     const Activity actSubstitutions;
