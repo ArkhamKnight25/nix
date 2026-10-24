@@ -705,7 +705,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild()
                     .builtOutputs = checkPathValidity(initialOutputs).second,
                 }};
 
-            switch (tryBuildHook(drvOptions, buildSlot || worker.buildSemaphore.canAcquireNow())) {
+            switch (co_await tryBuildHook(drvOptions, buildSlot || worker.buildSemaphore.canAcquireNow())) {
             case rpAccept:
                 /* Yes, it has started doing so.  Wait until we get
                    EOF from the hook. The local build slot, if any, is
@@ -739,7 +739,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild()
                 if (valid)
                     break;
 
-                switch (tryBuildHook(drvOptions, buildSlot || worker.buildSemaphore.canAcquireNow())) {
+                switch (co_await tryBuildHook(drvOptions, buildSlot || worker.buildSemaphore.canAcquireNow())) {
                 case rpAccept:
                     /* Yes, it has started doing so.  Wait until we get
                        EOF from the hook. The local build slot, if any, is
@@ -830,16 +830,9 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::buildWithHook(
     AutoCloseStreamFD fromHook(ex);
     AutoCloseStreamFD builderOut(ex);
 
-    std::unique_ptr<HookInstance> hook = std::move(worker.hook);
-
-    std::string machineName = [&hook]() {
-        try {
-            return readLine(hook->fromHook.readSide.get());
-        } catch (Error & e) {
-            e.addTrace({}, "while reading the machine name from the build hook");
-            throw;
-        }
-    }();
+    std::unique_ptr<HookInstance> hook = std::move(hookAccepted);
+    assert(hook);
+    std::string machineName = std::move(hookMachineName);
 
     CommonProto::WriteConn conn{hook->sink};
 
@@ -892,7 +885,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::buildWithHook(
     /* The hook's own messages. */
     auto readFromHook = [&]() -> Goal::Co<void> {
         std::array<char, 4096> buf;
-        std::string currentHookLine;
+        std::string currentHookLine = std::move(hook->partialLine);
         while (auto n = co_await readChild(fromHook, asio::buffer(buf)))
             for (auto c : std::string_view(buf.data(), n))
                 if (c == '\n') {
@@ -1358,73 +1351,101 @@ BuildError DerivationBuildingGoal::fixupBuilderFailureErrorMessage(BuilderFailur
     return BuildError{e.status, msg};
 }
 
-HookReply DerivationBuildingGoal::tryBuildHook(const DerivationOptions<StorePath> & drvOptions, bool canBuildLocally)
+Goal::Co<HookReply>
+DerivationBuildingGoal::tryBuildHook(const DerivationOptions<StorePath> & drvOptions, bool canBuildLocally)
 {
 #ifdef _WIN32 // TODO enable build hook on Windows
-    return rpDecline;
+    co_return rpDecline;
 #else
+    /* Wait before the checks below: the goal holding the hook may hear `decline-permanently`. */
+    auto hookSlot = co_await worker.hookSemaphore.asyncAcquire();
+
     /* This should use `worker.evalStore`, but per #13179 the build hook
        doesn't work with eval store anyways. */
     if (worker.settings.buildHook.get().empty() || !worker.tryBuildHook || !worker.store.isValidPath(drvPath))
-        return rpDecline;
+        co_return rpDecline;
 
-    if (!worker.hook)
-        worker.hook = std::make_unique<HookInstance>(
+    std::unique_ptr<HookInstance> hook = std::move(worker.hook);
+    if (!hook)
+        hook = HookInstance::external(
             worker.settings.buildHook, std::chrono::milliseconds(worker.settings.buildHookKillTimeout));
 
     try {
-
         /* Send the request to the hook. */
-        worker.hook->sink << "try" << (canBuildLocally ? 1 : 0) << drv->platform << worker.store.printStorePath(drvPath)
-                          << drvOptions.getRequiredSystemFeatures(*drv);
-        worker.hook->sink.flush();
+        hook->sink << "try" << (canBuildLocally ? 1 : 0) << drv->platform << worker.store.printStorePath(drvPath)
+                   << drvOptions.getRequiredSystemFeatures(*drv);
+        hook->sink.flush();
+    } catch (SystemError & e) {
+        if (!e.is(std::errc::broken_pipe))
+            throw;
+        /* Don't block: the pipe stays open until `hook` is destroyed. */
+        printError("build hook died unexpectedly: %s", chomp(drainFD(hook->fromHook.readSide.get(), {.block = false})));
+        co_return rpDecline;
+    }
 
-        /* Read the first line of input, which should be a word indicating
-           whether the hook wishes to perform the build. */
-        std::string reply;
-        while (true) {
-            auto s = [&]() {
-                try {
-                    return readLine(worker.hook->fromHook.readSide.get());
-                } catch (Error & e) {
-                    e.addTrace({}, "while reading the response from the build hook");
-                    throw;
+    /* Read the first line of input, which should be a word indicating
+       whether the hook wishes to perform the build, and after `accept`
+       the machine's name. */
+    std::optional<std::string> reply;
+    std::optional<std::string> machineName;
+    {
+        /* Read without blocking the other goals. The hook gets its pipe back for the next question. */
+        AutoCloseStreamFD fromHook(co_await asio::this_coro::executor);
+        fromHook = hook->fromHook.readSide;
+        Finally giveBack([&]() { hook->fromHook.readSide = AutoCloseFD{fromHook.release()}; });
+
+        std::string line = std::move(hook->partialLine);
+        std::array<char, 4096> buf;
+
+        while (!reply || (*reply == "accept" && !machineName)) {
+            size_t n;
+            try {
+                n = co_await readChild(fromHook, asio::buffer(buf));
+            } catch (Error & e) {
+                e.addTrace({}, "while reading the response from the build hook");
+                throw;
+            }
+            if (!n) {
+                EndOfFile e("unexpected EOF reading a line");
+                e.addTrace({}, "while reading the response from the build hook");
+                throw e;
+            }
+            for (auto c : std::string_view(buf.data(), n)) {
+                if (c != '\n') {
+                    line += c;
+                    continue;
                 }
-            }();
-            if (handleJSONLogMessage(s, worker.act, worker.hook->activities, "the build hook", true))
-                ;
-            else if (s.substr(0, 2) == "# ") {
-                reply = s.substr(2);
-                break;
-            } else {
-                s += "\n";
-                writeToStderr(s);
+                if (reply && *reply == "accept" && !machineName)
+                    machineName = line;
+                else if (handleJSONLogMessage(line, worker.act, hook->activities, "the build hook", true))
+                    ;
+                else if (!reply && line.starts_with("# "))
+                    reply = line.substr(2);
+                else
+                    writeToStderr(line + "\n");
+                line.clear();
             }
         }
 
-        debug("hook reply is '%1%'", reply);
-
-        if (reply == "decline")
-            return rpDecline;
-        else if (reply == "decline-permanently") {
-            worker.tryBuildHook = false;
-            worker.hook = 0;
-            return rpDecline;
-        } else if (reply == "postpone")
-            return rpPostpone;
-        else if (reply != "accept")
-            throw Error("bad hook reply '%s'", reply);
-
-    } catch (SystemError & e) {
-        if (e.is(std::errc::broken_pipe)) {
-            printError("build hook died unexpectedly: %s", chomp(drainFD(worker.hook->fromHook.readSide.get())));
-            worker.hook = 0;
-            return rpDecline;
-        } else
-            throw;
+        hook->partialLine = std::move(line);
     }
 
-    return rpAccept;
+    debug("hook reply is '%1%'", *reply);
+
+    if (*reply == "decline" || *reply == "postpone") {
+        worker.hook = std::move(hook);
+        co_return *reply == "decline" ? rpDecline : rpPostpone;
+    }
+    if (*reply == "decline-permanently") {
+        worker.tryBuildHook = false;
+        co_return rpDecline;
+    }
+    if (*reply != "accept")
+        throw Error("bad hook reply '%s'", *reply);
+
+    hookAccepted = std::move(hook);
+    hookMachineName = std::move(*machineName);
+    co_return rpAccept;
 #endif
 }
 
