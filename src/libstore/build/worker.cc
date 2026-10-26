@@ -280,6 +280,13 @@ void Worker::releaseHook()
     wantingHook.clear();
 }
 
+Machines & Worker::remoteMachines()
+{
+    if (!remoteMachines_)
+        remoteMachines_ = Machine::parseConfig({nix::settings.thisSystem}, settings.builders);
+    return *remoteMachines_;
+}
+
 bool Worker::pathContentsGood(const StorePath & path)
 {
     auto i = pathContentsGoodCache.find(path);
