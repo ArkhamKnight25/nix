@@ -84,7 +84,8 @@ SSHMaster::SSHMaster(
     std::string_view sshPublicHostKey,
     bool useMaster,
     bool compress,
-    Descriptor logFD)
+    Descriptor logFD,
+    bool batchMode)
     : authority(authority)
     , hostnameAndUser([authority]() {
         std::ostringstream oss;
@@ -98,6 +99,7 @@ SSHMaster::SSHMaster(
     , sshPublicHostKey(parsePublicHostKey(authority.host, sshPublicHostKey))
     , useMaster(useMaster && !fakeSSH)
     , compress(compress)
+    , batchMode(batchMode)
     , logFD(logFD)
     , tmpDir(make_ref<AutoDelete>(createTempDir("", "nix", 0700)))
 {
@@ -106,6 +108,15 @@ SSHMaster::SSHMaster(
 
 void SSHMaster::addCommonSSHOpts(OsStrings & args)
 {
+    /* A prompt would stall the connection. Without multiplexing, every connection prints
+       `started`, so no blocking `ssh -O check` is needed. These go first because ssh keeps
+       an option's first value. */
+    if (batchMode) {
+        args.push_back(OS_STR("-oBatchMode=yes"));
+        args.push_back(OS_STR("-oControlMaster=no"));
+        args.push_back(OS_STR("-oControlPath=none"));
+    }
+
     auto sshArgs = getNixSshOpts();
     args.insert(args.end(), sshArgs.begin(), sshArgs.end());
 
@@ -170,7 +181,7 @@ std::unique_ptr<SSHMaster::Connection> SSHMaster::startCommand(OsStrings && comm
     auto conn = std::make_unique<Connection>();
 
     std::unique_ptr<Logger::Suspension> loggerSuspension;
-    if (!fakeSSH && !useMaster) {
+    if (!fakeSSH && !useMaster && !batchMode) {
         loggerSuspension = std::make_unique<Logger::Suspension>(logger->suspend());
     }
 
@@ -209,15 +220,25 @@ std::unique_ptr<SSHMaster::Connection> SSHMaster::startCommand(OsStrings && comm
             .args = std::move(args),
             .environment = createSSHEnv(),
             .dieWithParent = false,
+            /* Leave Ctrl-C and Ctrl-Z to the worker, which stops the build cleanly. */
+            .setSid = batchMode,
         },
         fdr);
+
+#ifndef _WIN32
+    /* Kill the whole group, so that a `ProxyCommand` does not keep the connection open. */
+    if (batchMode)
+        conn->sshPid.setSeparatePG(true);
+#endif
 
     in.readSide.close();
     out.writeSide.close();
 
     // Wait for the SSH connection to be established,
     // So that we don't overwrite the password prompt with our progress bar.
-    if (!fakeSSH && !useMaster && !isMasterRunning()) {
+    if (batchMode) {
+        conn->startedLinePending = !fakeSSH;
+    } else if (!fakeSSH && !useMaster && !isMasterRunning()) {
         std::string reply;
         try {
             reply = readLine(out.readSide.get());
