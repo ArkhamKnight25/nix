@@ -1047,6 +1047,33 @@ TEST_F(WorkerProtoTest, handshake_client_corrupted_throws)
     });
 }
 
+#ifndef _WIN32
+TEST_F(WorkerProtoTest, early_last_message_throws)
+{
+    struct ClientConnection : WorkerProto::BasicClientConnection
+    {
+        using BasicClientConnection::BasicClientConnection;
+
+        void closeWrite() override {}
+    };
+
+    Pipe toClient;
+    toClient.create();
+    {
+        FdSink out{toClient.writeSide.get()};
+        out << STDERR_LAST;
+        out.flush();
+    }
+
+    NullBufferedSink to;
+    FdSource from{toClient.readSide.get()};
+    ClientConnection conn{to, from};
+
+    /* As during an upload, where the daemon must not have finished yet. */
+    EXPECT_THROW(conn.processStderrReturn(nullptr, nullptr, /*flush=*/false, /*block=*/false), Error);
+}
+#endif
+
 /**
  * The old-protocol fallback writes `builtOutputs` as a `StringMap`
  * with a dummy hash so that old clients can still extract output
