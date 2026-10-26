@@ -10,7 +10,9 @@
 #include "nix/store/build-result.hh"
 #include "nix/store/realisation.hh"
 #include "nix/util/async.hh"
+#include "nix/store/machines.hh"
 
+#include <boost/asio/spawn.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/thread_pool.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -88,6 +90,15 @@ public:
     {
         co_await channel.async_receive(asio::use_awaitable);
         co_return Handle(*this);
+    }
+
+    /**
+     * The same for a stackful coroutine.
+     */
+    Handle asyncAcquire(asio::yield_context yield)
+    {
+        channel.async_receive(yield);
+        return Handle(*this);
     }
 
     /**
@@ -235,6 +246,8 @@ private:
      */
     std::map<StorePath, bool> pathContentsGoodCache;
 
+    std::optional<Machines> remoteMachines_;
+
 public:
     /**
      * The pool to run substituters on, started on first use.
@@ -255,6 +268,17 @@ public:
      * One goal at a time asks the build hook.
      */
     AsyncSemaphore hookSemaphore;
+
+    /**
+     * One build at a time connects to a machine, whose sshd refuses logins
+     * when too many are in progress (`MaxStartups`). By store URI.
+     */
+    std::map<std::string, AsyncSemaphore> connectSemaphores;
+
+    /**
+     * Machines that could not be reached. They are not tried again.
+     */
+    std::set<const Machine *> unreachableMachines;
 
     const Activity act;
     const Activity actDerivations;
@@ -295,10 +319,13 @@ public:
     uint64_t doneNarSize = 0;
 
     /**
-     * Whether to ask the build hook if it can build a derivation. If
-     * it answers with "decline-permanently", we don't try again.
+     * Whether to try remote builds at all. Cleared when the build hook
+     * answers with "decline-permanently", or when there are no machines.
      */
     bool tryBuildHook = true;
+
+    /** Parsed from `builders` on first use. Throws if it does not parse. */
+    Machines & remoteMachines();
 
     Worker(Store & store, Store & evalStore);
     ~Worker();
