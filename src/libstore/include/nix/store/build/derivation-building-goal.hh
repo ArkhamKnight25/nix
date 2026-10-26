@@ -11,6 +11,7 @@
 #include "nix/store/build/goal.hh"
 #include "nix/store/build/worker.hh"
 #include "nix/store/build/build-log.hh"
+#include "nix/store/machine-selection.hh"
 
 namespace nix {
 
@@ -110,6 +111,32 @@ private:
 #ifndef _WIN32
     std::unique_ptr<HookInstance> hookAccepted;
     std::string hookMachineName;
+
+    /** Skipped by this build only. */
+    std::shared_ptr<std::set<const Machine *>> unreachableMachines = std::make_shared<std::set<const Machine *>>();
+#endif
+
+    /** `machine` is the reserved slot, empty when the hook program answered. */
+    struct RemoteReply
+    {
+        HookReply reply = rpDecline;
+        std::optional<AcquiredMachine> machine;
+    };
+
+    /** Asks the hook program if `build-hook` is not the default, else the worker's own remote builder. */
+    Co<RemoteReply> tryRemoteBuilder(const DerivationOptions<StorePath> & drvOptions, bool canBuildLocally);
+
+#ifndef _WIN32
+    RemoteReply selectRemoteMachine(const DerivationOptions<StorePath> & drvOptions, bool amWilling);
+
+    /** Returns `std::nullopt` if no machine could be reached. */
+    Co<std::optional<Result>> buildRemotely(
+        BuildTimings & timings,
+        AcquiredMachine machine,
+        const DerivationOptions<StorePath> & drvOptions,
+        const StorePathSet & inputPaths,
+        std::map<std::string, InitialOutput> & initialOutputs,
+        PathLocks outputLocks);
 #endif
 
     BuildError logLimitExceeded();
