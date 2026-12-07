@@ -1212,7 +1212,7 @@ asio::awaitable<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoa
             continue;
         }
 
-        builderOut = *builderOutFd;
+        builderOut = builderOutFd;
 
         break;
     }
