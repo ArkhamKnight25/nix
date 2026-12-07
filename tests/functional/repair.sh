@@ -143,7 +143,7 @@ for nar in "$cacheDir"/nar/*; do
     echo garbage > "$nar"
 done
 
-nix-store --repair-path "$path2" --substituters "file://$cacheDir" --no-require-sigs
+nix-store --repair-path "$path2" --substituters "file://$cacheDir" --no-require-sigs --fallback
 
 # shellcheck disable=SC2166
 if [ "$(nix-hash "$path2")" != "$hash" -o -e "$path2"/bad ]; then
