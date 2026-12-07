@@ -78,12 +78,12 @@ private:
 
     using LocalBuildOutcome = std::variant<Result, NeedsSlot>;
 
-    asio::awaitable<ExitCode> init();
-    asio::awaitable<void> realiseInputs();
-    asio::awaitable<Result> tryToBuild();
-    asio::awaitable<Result> buildWithHook(
+    Co<ExitCode> init();
+    Co<void> realiseInputs();
+    Co<Result> tryToBuild();
+    Co<Result> buildWithHook(
         const StorePathSet & inputPaths, std::map<std::string, InitialOutput> & initialOutputs, PathLocks outputLocks);
-    asio::awaitable<LocalBuildOutcome> buildLocally(
+    Co<LocalBuildOutcome> buildLocally(
         LocalBuildCapability localBuildCap,
         const StorePathSet & inputPaths,
         std::map<std::string, InitialOutput> & initialOutputs,

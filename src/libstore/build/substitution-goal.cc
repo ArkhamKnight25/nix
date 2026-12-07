@@ -24,14 +24,14 @@ PathSubstitutionGoal::PathSubstitutionGoal(
 
 PathSubstitutionGoal::~PathSubstitutionGoal() {}
 
-asio::awaitable<Goal::ExitCode> PathSubstitutionGoal::init()
+Goal::Co<Goal::ExitCode> PathSubstitutionGoal::init()
 {
     auto [exitCode, result] = co_await substitute();
     buildResult = std::move(result);
     co_return exitCode;
 }
 
-asio::awaitable<PathSubstitutionGoal::Result> PathSubstitutionGoal::substitute()
+Goal::Co<PathSubstitutionGoal::Result> PathSubstitutionGoal::substitute()
 {
     trace("init");
 
@@ -187,7 +187,7 @@ asio::awaitable<PathSubstitutionGoal::Result> PathSubstitutionGoal::substitute()
     };
 }
 
-asio::awaitable<PathSubstitutionGoal::SubstitutionResult>
+Goal::Co<PathSubstitutionGoal::SubstitutionResult>
 PathSubstitutionGoal::tryToRun(StorePath subPath, nix::ref<Store> sub, std::shared_ptr<const ValidPathInfo> info)
 {
     trace("all references realised");

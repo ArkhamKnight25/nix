@@ -202,7 +202,7 @@ asio::awaitable<void> Goal::join(Goals goals, bool keepGoing)
         throw boost::system::system_error(asio::error::operation_aborted);
 }
 
-asio::awaitable<void> Goal::await(Goals waitees)
+Goal::Co<void> Goal::await(Goals waitees)
 {
     co_await join(waitees, worker.settings.keepGoing);
 
@@ -224,7 +224,7 @@ asio::awaitable<void> Goal::await(Goals waitees)
     }
 }
 
-asio::awaitable<void> Goal::waitForAWhile()
+Goal::Co<void> Goal::waitForAWhile()
 {
     trace("wait for a while");
     asio::steady_timer timer(co_await asio::this_coro::executor);

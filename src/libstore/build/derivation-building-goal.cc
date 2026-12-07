@@ -161,8 +161,8 @@ class ChildTimeouts
 {
     using Clock = Timeout::Clock;
 
-    time_t maxSilentTime;
-    time_t buildTimeout;
+    std::chrono::seconds maxSilentTime;
+    std::chrono::seconds buildTimeout;
     Timeout timeout;
     Clock::time_point timeStarted = Clock::now();
     Clock::time_point lastOutput = timeStarted;
@@ -173,15 +173,15 @@ class ChildTimeouts
      * The nearest timeout deadline, paired with the number of seconds
      * of the limit that produced it.
      */
-    std::optional<std::pair<Clock::time_point, time_t>> deadline() const
+    std::optional<std::pair<Clock::time_point, std::chrono::seconds>> deadline() const
     {
-        std::optional<std::pair<Clock::time_point, time_t>> res;
-        auto consider = [&](time_t seconds, Clock::time_point from) {
-            if (seconds == 0)
+        std::optional<std::pair<Clock::time_point, std::chrono::seconds>> res;
+        auto consider = [&](std::chrono::seconds limit, Clock::time_point from) {
+            if (limit == std::chrono::seconds::zero())
                 return;
-            auto at = from + std::chrono::seconds(seconds);
+            auto at = from + limit;
             if (!res || at < res->first)
-                res = {at, seconds};
+                res = {at, limit};
         };
         consider(maxSilentTime, lastOutput);
         consider(buildTimeout, timeStarted);
@@ -189,7 +189,7 @@ class ChildTimeouts
     }
 
 public:
-    ChildTimeouts(asio::any_io_executor ex, time_t maxSilentTime, time_t buildTimeout)
+    ChildTimeouts(asio::any_io_executor ex, std::chrono::seconds maxSilentTime, std::chrono::seconds buildTimeout)
         : maxSilentTime(maxSilentTime)
         , buildTimeout(buildTimeout)
         , timeout(ex)
@@ -231,7 +231,7 @@ readChild(AutoCloseStreamFD & stream, asio::mutable_buffer buf, ChildTimeouts * 
         /* Check explicitly, since a child that never stops writing would
            otherwise always win the race against the timer. */
         if (Timeout::Clock::now() >= deadline->first)
-            throw TimedOut(deadline->second);
+            throw TimedOut(deadline->second.count());
         timeouts->timeout.expiresAt(deadline->first);
         std::tie(ec, n) = co_await stream.async_read_some(buf, timeouts->timeout(token));
     } else
@@ -245,7 +245,7 @@ readChild(AutoCloseStreamFD & stream, asio::mutable_buffer buf, ChildTimeouts * 
 
     if (ec == asio::error::operation_aborted) {
         if (deadline && timeouts->timeout.expired())
-            throw TimedOut(deadline->second);
+            throw TimedOut(deadline->second.count());
         /* Cancelled. Not a `SystemError`: this is the exception that
            `isCancellationException` recognises. */
         throw boost::system::system_error(ec);
@@ -315,7 +315,7 @@ static asio::awaitable<void> runPostBuildHook(
     state->complete();
 }
 
-asio::awaitable<Goal::ExitCode> DerivationBuildingGoal::init()
+Goal::Co<Goal::ExitCode> DerivationBuildingGoal::init()
 {
     auto result = co_await tryToBuild();
 
@@ -457,7 +457,7 @@ static BuildError reject(const LocalBuildRejection & rejection, std::string_view
     return BuildError(BuildResult::Failure::InputRejected, std::move(msg));
 }
 
-asio::awaitable<void> DerivationBuildingGoal::realiseInputs()
+Goal::Co<void> DerivationBuildingGoal::realiseInputs()
 {
     Goals waitees;
 
@@ -492,7 +492,7 @@ asio::awaitable<void> DerivationBuildingGoal::realiseInputs()
 
 /* At least one of the output paths could not be
    produced using a substitute.  So we have to build instead. */
-asio::awaitable<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild()
+Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild()
 {
     co_await realiseInputs();
 
@@ -602,7 +602,7 @@ asio::awaitable<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBui
        waiting for one does not turn into a livelock with other goals. */
     std::optional<AsyncSemaphore::Handle> buildSlot;
 
-    auto acquireResources = [&](PathLocks & outputLocks) -> asio::awaitable<bool> {
+    auto acquireResources = [&](PathLocks & outputLocks) -> Goal::Co<bool> {
         trace("trying to build");
 
         /**
@@ -681,7 +681,7 @@ asio::awaitable<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBui
         co_return false;
     };
 
-    auto tryHookLoop = [&]() -> asio::awaitable<std::optional<Result>> {
+    auto tryHookLoop = [&]() -> Goal::Co<std::optional<Result>> {
         {
             PathLocks outputLocks;
             if (co_await acquireResources(outputLocks))
@@ -755,7 +755,7 @@ asio::awaitable<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBui
         }
     };
 
-    auto tryBuildLocally = [&]() -> asio::awaitable<std::optional<LocalBuildOutcome>> {
+    auto tryBuildLocally = [&]() -> Goal::Co<std::optional<LocalBuildOutcome>> {
         if (auto * cap = std::get_if<LocalBuildCapability>(&localBuildResult)) {
             PathLocks outputLocks;
             if (co_await acquireResources(outputLocks))
@@ -804,7 +804,7 @@ asio::awaitable<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBui
     co_return reject(*rejection, storePath);
 }
 
-asio::awaitable<DerivationBuildingGoal::Result> DerivationBuildingGoal::buildWithHook(
+Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::buildWithHook(
     const StorePathSet & inputPaths, std::map<std::string, InitialOutput> & initialOutputs, PathLocks outputLocks)
 {
 #ifdef _WIN32 // TODO enable build hook on Windows
@@ -1016,7 +1016,7 @@ asio::awaitable<DerivationBuildingGoal::Result> DerivationBuildingGoal::buildWit
 #endif
 }
 
-asio::awaitable<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoal::buildLocally(
+Goal::Co<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoal::buildLocally(
     LocalBuildCapability localBuildCap,
     const StorePathSet & inputPaths,
     std::map<std::string, InitialOutput> & initialOutputs,
@@ -1212,7 +1212,7 @@ asio::awaitable<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoa
             continue;
         }
 
-        builderOut = *builderOutFd;
+        builderOut = builderOutFd;
 
         break;
     }
@@ -1220,7 +1220,9 @@ asio::awaitable<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoa
     actLock.reset();
 
     ChildTimeouts timeouts(
-        co_await asio::this_coro::executor, worker.settings.maxSilentTime, worker.settings.buildTimeout);
+        co_await asio::this_coro::executor,
+        std::chrono::seconds(worker.settings.maxSilentTime.get()),
+        std::chrono::seconds(worker.settings.buildTimeout.get()));
 
     started();
 

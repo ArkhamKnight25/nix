@@ -46,13 +46,13 @@ std::string DerivationGoal::key()
     }.to_string(worker.store);
 }
 
-asio::awaitable<Goal::ExitCode> DerivationGoal::init(bool storeDerivation)
+Goal::Co<Goal::ExitCode> DerivationGoal::init(bool storeDerivation)
 {
     buildResult = co_await haveDerivation(storeDerivation);
     co_return buildResult.tryGetSuccess() ? ecSuccess : ecFailed;
 }
 
-asio::awaitable<BuildResult> DerivationGoal::haveDerivation(bool storeDerivation)
+Goal::Co<BuildResult> DerivationGoal::haveDerivation(bool storeDerivation)
 {
     trace("have derivation");
 
@@ -334,7 +334,7 @@ asio::awaitable<BuildResult> DerivationGoal::haveDerivation(bool storeDerivation
     co_return result;
 }
 
-asio::awaitable<BuildResult> DerivationGoal::repairClosure()
+Goal::Co<BuildResult> DerivationGoal::repairClosure()
 {
     assert(!type(*drv).isImpure());
 
