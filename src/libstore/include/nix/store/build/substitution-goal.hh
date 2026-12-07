@@ -38,9 +38,8 @@ class PathSubstitutionGoal : public Goal
 
     using Result = std::pair<ExitCode, BuildResult>;
 
-    asio::awaitable<Result> substitute();
-    asio::awaitable<SubstitutionResult>
-    tryToRun(StorePath subPath, nix::ref<Store> sub, std::shared_ptr<const ValidPathInfo> info);
+    Co<Result> substitute();
+    Co<SubstitutionResult> tryToRun(StorePath subPath, nix::ref<Store> sub, std::shared_ptr<const ValidPathInfo> info);
 
 public:
     PathSubstitutionGoal(
@@ -64,7 +63,7 @@ public:
     /**
      * The states.
      */
-    asio::awaitable<ExitCode> init();
+    Co<ExitCode> init();
 
     JobCategory jobCategory() const override
     {

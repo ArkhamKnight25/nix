@@ -66,14 +66,14 @@ std::string DerivationTrampolineGoal::key()
     }.to_string(worker.store);
 }
 
-asio::awaitable<Goal::ExitCode> DerivationTrampolineGoal::init(asio::awaitable<Result> work)
+Goal::Co<Goal::ExitCode> DerivationTrampolineGoal::init(Co<Result> work)
 {
     auto [exitCode, result] = co_await std::move(work);
     buildResult = std::move(result);
     co_return exitCode;
 }
 
-asio::awaitable<DerivationTrampolineGoal::Result> DerivationTrampolineGoal::haveToLoadFromStore()
+Goal::Co<DerivationTrampolineGoal::Result> DerivationTrampolineGoal::haveToLoadFromStore()
 {
     auto loadResult = co_await loadDerivation();
     if (auto * failure = std::get_if<BuildResult::Failure>(&loadResult))
@@ -83,7 +83,7 @@ asio::awaitable<DerivationTrampolineGoal::Result> DerivationTrampolineGoal::have
     co_return co_await haveDerivation(std::move(drvPath), std::move(drv));
 }
 
-asio::awaitable<DerivationTrampolineGoal::LoadResult> DerivationTrampolineGoal::loadDerivation()
+Goal::Co<DerivationTrampolineGoal::LoadResult> DerivationTrampolineGoal::loadDerivation()
 {
     trace("need to load derivation from file");
 
@@ -156,8 +156,7 @@ asio::awaitable<DerivationTrampolineGoal::LoadResult> DerivationTrampolineGoal::
     co_return std::pair{std::move(drvPath), std::move(drv)};
 }
 
-asio::awaitable<DerivationTrampolineGoal::Result>
-DerivationTrampolineGoal::haveDerivation(StorePath drvPath, Derivation drv)
+Goal::Co<DerivationTrampolineGoal::Result> DerivationTrampolineGoal::haveDerivation(StorePath drvPath, Derivation drv)
 {
     trace("have derivation, will kick off derivations goals per wanted output");
 

@@ -40,7 +40,7 @@ public:
      */
     std::shared_ptr<const UnkeyedRealisation> outputInfo;
 
-    asio::awaitable<ExitCode> init();
+    Co<ExitCode> init();
 
     std::string key() override;
 

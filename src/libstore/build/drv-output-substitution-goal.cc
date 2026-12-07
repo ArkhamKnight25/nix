@@ -13,7 +13,7 @@ DrvOutputSubstitutionGoal::DrvOutputSubstitutionGoal(const DrvOutput & id, Worke
     trace("created");
 }
 
-asio::awaitable<Goal::ExitCode> DrvOutputSubstitutionGoal::init()
+Goal::Co<Goal::ExitCode> DrvOutputSubstitutionGoal::init()
 {
     trace("init");
 

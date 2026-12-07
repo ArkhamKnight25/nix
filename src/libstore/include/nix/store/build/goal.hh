@@ -79,6 +79,9 @@ struct Goal : public std::enable_shared_from_this<Goal>
 public:
     typedef enum { ecSuccess, ecFailed, ecNoSubstituters } ExitCode;
 
+    template<typename T>
+    using Co = asio::awaitable<T>;
+
 private:
     friend class Worker;
 
@@ -224,7 +227,7 @@ public:
      */
     bool preserveFailure = false;
 
-    Goal(Worker & worker, asio::awaitable<ExitCode> topCoroutine)
+    Goal(Worker & worker, Co<ExitCode> topCoroutine)
         : topCoroutine(std::move(topCoroutine))
         , worker(worker)
     {
@@ -291,13 +294,13 @@ protected:
      * If any goal throws an exception, we'll receive it and are expected to propagate it up
      * the awaitable chain to the top level.
      */
-    asio::awaitable<void> await(Goals waitees);
+    Co<void> await(Goals waitees);
 
     /**
      * Awaiting on the resulting coroutine yields the goal for several seconds.
      * Used for retrying goals blocked on acquiring lockfiles.
      */
-    asio::awaitable<void> waitForAWhile();
+    Co<void> waitForAWhile();
 };
 
 void addToWeakGoals(WeakGoals & goals, GoalPtr p);
