@@ -181,8 +181,7 @@ void Worker::run(const Goals & _topGoals)
        a stopped `io_context` must be restarted before it does work again. */
     ioContext.restart();
 
-    for (auto & goal : _topGoals)
-        topGoals.insert(goal);
+    topGoals = _topGoals;
 
     std::exception_ptr runError;
     asio::cancellation_signal interrupted;
