@@ -131,3 +131,22 @@ if [ "$(nix-hash "$path2")" != "$hash" -o "BAR" != "$(< "$path2"/bar)" ]; then
     echo "path not repaired properly" >&2
     exit 1
 fi
+
+# Check that --repair-path rebuilds the path when its substitute is broken.
+nix-store --verify-path "$path2"
+
+chmod u+w "$path2"
+touch "$path2"/bad
+
+for nar in "$cacheDir"/nar/*; do
+    chmod u+w "$nar"
+    echo garbage > "$nar"
+done
+
+nix-store --repair-path "$path2" --substituters "file://$cacheDir" --no-require-sigs
+
+# shellcheck disable=SC2166
+if [ "$(nix-hash "$path2")" != "$hash" -o -e "$path2"/bad ]; then
+    echo "path not repaired properly" >&2
+    exit 1
+fi
