@@ -1,4 +1,4 @@
 sources += files(
-    'util.cc',
-    'stream-descriptor.cc',
+  'util.cc',
+  'stream-descriptor.cc',
 )
