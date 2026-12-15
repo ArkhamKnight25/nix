@@ -716,9 +716,9 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
 #ifndef _WIN32
             if (reply.machine)
                 co_return co_await buildRemotely(
-                    std::move(*reply.machine), drvOptions, inputPaths, initialOutputs, std::move(outputLocks));
+                    timings, std::move(*reply.machine), drvOptions, inputPaths, initialOutputs, std::move(outputLocks));
 #endif
-            co_return co_await buildWithHook(inputPaths, initialOutputs, std::move(outputLocks));
+            co_return co_await buildWithHook(timings, inputPaths, initialOutputs, std::move(outputLocks));
         };
 
         /* An accepted build comes back unbuilt if no machine was reachable.
@@ -1710,6 +1710,7 @@ struct RemoteBuildLogger : Logger
 } // namespace
 
 Goal::Co<std::optional<DerivationBuildingGoal::Result>> DerivationBuildingGoal::buildRemotely(
+    BuildTimings & timings,
     AcquiredMachine machine,
     const DerivationOptions<StorePath> & drvOptions,
     const StorePathSet & inputPaths,
@@ -1739,7 +1740,7 @@ Goal::Co<std::optional<DerivationBuildingGoal::Result>> DerivationBuildingGoal::
         .unreachable = unreachableMachines,
     });
 
-    buildResult.startTime = time(nullptr); // inexact
+    timings.startTime = time(nullptr); // inexact
 
     auto msg =
         fmt(buildMode == bmRepair  ? "repairing outputs of '%s'"
@@ -1836,8 +1837,8 @@ Goal::Co<std::optional<DerivationBuildingGoal::Result>> DerivationBuildingGoal::
     remoteLogger.reset();
 
     if (!logLimitHit && !(state->outcome && std::holds_alternative<RemoteMachineUnavailable>(*state->outcome)))
-        buildResult.timesBuilt++;
-    buildResult.stopTime = time(nullptr);
+        timings.timesBuilt++;
+    timings.stopTime = time(nullptr);
 
     if (logLimitHit) {
         /* We cancelled the build, so `state->error` is only the aborted operation. */

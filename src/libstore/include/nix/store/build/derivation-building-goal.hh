@@ -131,6 +131,7 @@ private:
 
     /** Returns `std::nullopt` if no machine could be reached. */
     Co<std::optional<Result>> buildRemotely(
+        BuildTimings & timings,
         AcquiredMachine machine,
         const DerivationOptions<StorePath> & drvOptions,
         const StorePathSet & inputPaths,
