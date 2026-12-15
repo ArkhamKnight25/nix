@@ -17,7 +17,7 @@ namespace nix {
  * hook every time we want to ask whether we can run a remote build
  * (which can be very often), we reuse a hook process for answering
  * those queries until it accepts a build. One goal at a time asks it;
- * others wait in `Worker::wantingHook`.
+ * the others wait on `Worker::hookSemaphore`.
  */
 struct HookInstance
 {

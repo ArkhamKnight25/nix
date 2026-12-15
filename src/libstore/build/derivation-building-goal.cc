@@ -732,9 +732,11 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
                     .builtOutputs = checkPathValidity(initialOutputs).second,
                 }};
 
-            auto reply = co_await tryRemoteBuilder(drvOptions);
+            auto reply = co_await tryRemoteBuilder(drvOptions, buildSlot || worker.buildSemaphore.canAcquireNow());
             switch (reply.reply) {
             case rpAccept:
+                /* The local build slot, if any, is not needed for a remote build. */
+                buildSlot.reset();
                 if (auto result = co_await buildRemote(std::move(reply), std::move(outputLocks)))
                     co_return result;
                 askAgain = true;
@@ -768,9 +770,11 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
                 if (valid)
                     break;
 
-                reply = co_await tryRemoteBuilder(drvOptions);
+                reply = co_await tryRemoteBuilder(drvOptions, buildSlot || worker.buildSemaphore.canAcquireNow());
                 switch (reply.reply) {
                 case rpAccept:
+                    /* The local build slot, if any, is not needed for a remote build. */
+                    buildSlot.reset();
                     break;
                 case rpPostpone:
                     /* Not now; wait until at least one child finishes or
@@ -1385,16 +1389,14 @@ BuildError DerivationBuildingGoal::fixupBuilderFailureErrorMessage(BuilderFailur
     return BuildError{e.status, msg};
 }
 
-Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(const DerivationOptions<StorePath> & drvOptions)
+Goal::Co<HookReply>
+DerivationBuildingGoal::tryBuildHook(const DerivationOptions<StorePath> & drvOptions, bool canBuildLocally)
 {
 #ifdef _WIN32 // TODO enable build hook on Windows
     co_return rpDecline;
 #else
     /* Wait before the checks below: the goal holding the hook may hear `decline-permanently`. */
-    while (worker.hookBusy) {
-        worker.waitForHook(shared_from_this());
-        co_await Suspend{};
-    }
+    auto hookSlot = co_await worker.hookSemaphore.asyncAcquire();
 
     /* This should use `worker.evalStore`, but per #13179 the build hook
        doesn't work with eval store anyways. */
@@ -1406,12 +1408,10 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(const DerivationOptions
         hook = HookInstance::external(
             worker.settings.buildHook, std::chrono::milliseconds(worker.settings.buildHookKillTimeout));
 
-    worker.hookBusy = true;
-    Finally release([&]() { worker.releaseHook(); });
-
     try {
-        hook->sink << "try" << (worker.getNrLocalBuilds() < worker.settings.maxBuildJobs ? 1 : 0) << drv->platform
-                   << worker.store.printStorePath(drvPath) << drvOptions.getRequiredSystemFeatures(*drv);
+        /* Send the request to the hook. */
+        hook->sink << "try" << (canBuildLocally ? 1 : 0) << drv->platform << worker.store.printStorePath(drvPath)
+                   << drvOptions.getRequiredSystemFeatures(*drv);
         hook->sink.flush();
     } catch (SystemError & e) {
         if (!e.is(std::errc::broken_pipe))
@@ -1421,20 +1421,31 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(const DerivationOptions
         co_return rpDecline;
     }
 
-    hook->onKillChild = [this]() { worker.childTerminated(this); };
-    worker.childStarted(shared_from_this(), {hook->fromHook.readSide.get()}, false, false);
-
+    /* Read the first line of input, which should be a word indicating
+       whether the hook wishes to perform the build, and after `accept`
+       the machine's name. */
     std::optional<std::string> reply;
     std::optional<std::string> machineName;
-    std::string line = std::move(hook->partialLine);
-    bool eof = false;
+    {
+        /* Read without blocking the other goals. The hook gets its pipe back for the next question. */
+        AutoCloseStreamFD fromHook(co_await asio::this_coro::executor);
+        fromHook = hook->fromHook.readSide;
+        Finally giveBack([&]() { hook->fromHook.readSide = AutoCloseFD{fromHook.release()}; });
 
-    auto done = [&]() { return eof || (reply && (*reply != "accept" || machineName)); };
+        std::string line = std::move(hook->partialLine);
+        std::array<char, 4096> buf;
 
-    while (!done()) {
-        auto event = co_await WaitForChildEvent{};
-        if (auto * output = std::get_if<ChildOutput>(&event)) {
-            for (auto c : output->data) {
+        while (!reply || (*reply == "accept" && !machineName)) {
+            size_t n;
+            try {
+                n = co_await readChild(fromHook, asio::buffer(buf));
+                if (!n)
+                    throw EndOfFile("unexpected EOF reading a line");
+            } catch (Error & e) {
+                e.addTrace({}, "while reading the response from the build hook");
+                throw;
+            }
+            for (auto c : std::string_view(buf.data(), n)) {
                 if (c != '\n') {
                     line += c;
                     continue;
@@ -1449,36 +1460,19 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(const DerivationOptions
                     writeToStderr(line + "\n");
                 line.clear();
             }
-        } else
-            /* EOF. A timeout cannot happen: we did not ask for one. */
-            eof = true;
-    }
-
-    /* No other event is pending: `iterate` queues one per descriptor per round,
-       EOF on a later round. A second would trip `Suspend`'s assertion. */
-    hook->partialLine = std::move(line);
-    worker.childTerminated(this);
-
-    if (eof) {
-        try {
-            throw EndOfFile("unexpected EOF reading a line");
-        } catch (EndOfFile & e) {
-            e.addTrace({}, "while reading the response from the build hook");
-            throw;
         }
+
+        hook->partialLine = std::move(line);
     }
 
     debug("hook reply is '%1%'", *reply);
 
     if (*reply == "decline" || *reply == "postpone") {
-        hook->onKillChild = nullptr;
         worker.hook = std::move(hook);
         co_return *reply == "decline" ? rpDecline : rpPostpone;
     }
     if (*reply == "decline-permanently") {
-        hook->onKillChild = nullptr;
         worker.tryBuildHook = false;
-        assert(!worker.hook);
         co_return rpDecline;
     }
     if (*reply != "accept")
@@ -1491,27 +1485,27 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(const DerivationOptions
 }
 
 Goal::Co<DerivationBuildingGoal::RemoteReply>
-DerivationBuildingGoal::tryRemoteBuilder(const DerivationOptions<StorePath> & drvOptions)
+DerivationBuildingGoal::tryRemoteBuilder(const DerivationOptions<StorePath> & drvOptions, bool canBuildLocally)
 {
 #ifndef _WIN32
     /* Compare by value: `loadConfFile` resets `isOverridden()`. */
     if (worker.settings.buildHook.isDefault()) {
-        auto reply = selectRemoteMachine(drvOptions);
+        auto reply = selectRemoteMachine(drvOptions, canBuildLocally);
         /* Any other machine would block the worker for the whole build. Free
            its slot first, or the hook would count it busy. */
         if (reply.machine && !machineRunsInProcess(*reply.machine->machine)) {
             reply.machine.reset();
-            co_return RemoteReply{.reply = co_await tryBuildHook(drvOptions)};
+            co_return RemoteReply{.reply = co_await tryBuildHook(drvOptions, canBuildLocally)};
         }
         co_return reply;
     }
 #endif
-    co_return RemoteReply{.reply = co_await tryBuildHook(drvOptions)};
+    co_return RemoteReply{.reply = co_await tryBuildHook(drvOptions, canBuildLocally)};
 }
 
 #ifndef _WIN32
 DerivationBuildingGoal::RemoteReply
-DerivationBuildingGoal::selectRemoteMachine(const DerivationOptions<StorePath> & drvOptions)
+DerivationBuildingGoal::selectRemoteMachine(const DerivationOptions<StorePath> & drvOptions, bool amWilling)
 {
     if (worker.settings.buildHook.get().empty() || !worker.tryBuildHook || !worker.store.isValidPath(drvPath))
         return {rpDecline};
@@ -1532,7 +1526,7 @@ DerivationBuildingGoal::selectRemoteMachine(const DerivationOptions<StorePath> &
         && std::ranges::all_of(requiredFeatures, [&](const std::string & feature) {
                return worker.store.config.systemFeatures.get().count(feature) != 0;
            });
-    bool canBuildLocally = worker.getNrLocalBuilds() < maxBuildJobs && couldBuildLocally;
+    bool canBuildLocally = amWilling && couldBuildLocally;
 
     auto currentLoad = getCurrentLoadDir(worker.store);
     createDirs(currentLoad);
