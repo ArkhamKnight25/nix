@@ -7,9 +7,8 @@
 #  include "nix/store/build/hook-instance.hh"
 #  include "nix/store/build/derivation-builder.hh"
 #  include "nix/store/build/remote-machine-build.hh"
-#  include <boost/asio/bind_cancellation_slot.hpp>
-#  include <boost/asio/cancellation_signal.hpp>
 #  include <boost/asio/spawn.hpp>
+#  include <boost/asio/steady_timer.hpp>
 #  include <boost/context/protected_fixedsize_stack.hpp>
 #endif
 #include "nix/util/async/timeout.hh"
@@ -1107,7 +1106,7 @@ Goal::Co<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoal::buil
             buildSlot = worker.buildSemaphore.tryAcquire();
         if (!buildSlot) {
             if (worker.settings.maxBuildJobs == 0U) {
-                if (Machine::parseConfig({nix::settings.thisSystem}, worker.settings.builders).empty())
+                if (worker.remoteMachines().empty())
                     throw Error(
                         "Unable to start any build; either increase '--max-jobs' or enable remote builds.\n"
                         "\n"
@@ -1723,7 +1722,7 @@ Goal::Co<std::optional<DerivationBuildingGoal::Result>> DerivationBuildingGoal::
 
     auto remoteLogger = std::make_shared<RemoteBuildLogger>(*logger, worker.store, drvPath, worker.settings.maxLogSize);
 
-    auto request = std::make_shared<RemoteMachineBuildRequest>(RemoteMachineBuildRequest{
+    RemoteMachineBuildRequest request{
         .drvPath = drvPath,
         .drv = drv,
         .neededSystem = drv->platform,
@@ -1731,15 +1730,16 @@ Goal::Co<std::optional<DerivationBuildingGoal::Result>> DerivationBuildingGoal::
         .inputPaths = inputPaths,
         .wantedOutputs = std::move(wantedOutputs),
         .messageLogger = remoteLogger,
+        .onMachine = [&](const std::string & storeUri) { machineName = storeUri; },
         .unreachable = unreachableMachines,
-    });
+    };
 
     timings.startTime = time(nullptr); // inexact
 
     auto msg =
-        fmt(buildMode == bmRepair  ? "repairing outputs of '%s'"
-            : buildMode == bmCheck ? "checking outputs of '%s'"
-                                   : "building '%s'",
+        fmt(buildMode == bmRepair  ? "repairing outputs of '%s'"_fmt
+            : buildMode == bmCheck ? "checking outputs of '%s'"_fmt
+                                   : "building '%s'"_fmt,
             worker.store.printStorePath(drvPath));
     msg += fmt(" on '%s'", machineName);
 
@@ -1753,97 +1753,66 @@ Goal::Co<std::optional<DerivationBuildingGoal::Result>> DerivationBuildingGoal::
     mcRunningBuilds = std::make_unique<MaintainCount<uint64_t>>(worker.runningBuilds);
     worker.updateProgress();
 
-    /* The coroutine may outlive this goal, so it shares `state`. If the goal
-       goes first, `cancelOnExit` cancels it, and `~Worker` lets it unwind. */
-    struct State
-    {
-        bool done = false;
-        std::optional<RemoteMachineBuildOutcome> outcome;
-        std::exception_ptr error;
-        asio::cancellation_signal cancel;
-        std::string machine;
-    };
+    auto ex = co_await asio::this_coro::executor;
 
-    auto state = std::make_shared<State>();
-    request->onMachine = [state](const std::string & storeUri) { state->machine = storeUri; };
+    /* The limit is hit inside the remote build. Ending `waitForLogLimit` makes
+       the group below cancel the build, which then fails its next operation. */
+    asio::steady_timer logLimit(ex, asio::steady_timer::time_point::max());
+    remoteLogger->onLogLimitExceeded = [&]() { logLimit.cancel(); };
 
-    struct CancelOnExit
-    {
-        std::shared_ptr<State> state;
-
-        ~CancelOnExit()
-        {
-            if (!state->done)
-                state->cancel.emit(asio::cancellation_type::terminal);
-        }
-    } cancelOnExit{state};
-
-    /* The limit is hit inside the coroutine, so post the cancellation: it
-       then fails the coroutine's next operation. */
-    remoteLogger->onLogLimitExceeded = [state, &ctx = worker.ioContext]() {
-        asio::post(ctx, [state]() {
-            if (!state->done)
-                state->cancel.emit(asio::cancellation_type::terminal);
-        });
+    auto waitForLogLimit = [&]() -> Goal::Co<void> {
+        co_await logLimit.async_wait(asio::as_tuple(asio::use_awaitable));
     };
 
     /* Boost's default stack is too small for SQLite, NAR hashing and log compression. */
     static constexpr size_t remoteBuildStackSize = 8 * 1024 * 1024;
 
-    /* Keep this goal's activity in case `spawn` runs the coroutine here rather than queueing it. */
-    PushActivity keepActivity(getCurActivity());
+    /* Stackful, so that the worker protocol's code can suspend in the middle
+       of a read. It runs on this goal's executor; `ctx` only creates its I/O
+       objects, whose handlers still go through that executor. */
+    auto & ctx = static_cast<asio::io_context &>(asio::query(ex, asio::execution::context));
 
-    asio::spawn(
-        worker.ioContext,
-        std::allocator_arg,
-        boost::context::protected_fixedsize_stack(remoteBuildStackSize),
-        [&store = worker.store,
-         &machines = worker.remoteMachines(),
-         &ctx = worker.ioContext,
-         request,
-         machine = std::move(machine)](asio::yield_context yield) mutable -> RemoteMachineBuildOutcome {
-            return buildOnRemoteMachine(store, machines, std::move(machine), *request, ctx, yield);
-        },
-        asio::bind_cancellation_slot(
-            state->cancel.slot(),
-            [state, waker = worker.getCrossThreadWaker(), goal = weak_from_this()](
-                std::exception_ptr error, RemoteMachineBuildOutcome outcome) {
-                state->done = true;
-                state->error = error;
-                if (!error)
-                    state->outcome = std::move(outcome);
-                /* Runs inside `waitForInput`. The waker also takes the goal out of `waitingForCompletion`. */
-                if (auto w = waker.lock())
-                    w->enqueue(goal);
-            }));
-
-    while (!state->done)
-        co_await waitUntilWoken();
+    auto [order, error, outcome, logLimitError] =
+        co_await asio::make_parallel_group(
+            asio::spawn(
+                ex,
+                std::allocator_arg,
+                boost::context::protected_fixedsize_stack(remoteBuildStackSize),
+                [&](asio::yield_context yield) -> RemoteMachineBuildOutcome {
+                    return buildOnRemoteMachine(
+                        worker.store, worker.remoteMachines(), std::move(machine), request, ctx, yield);
+                },
+                asio::deferred),
+            asio::co_spawn(ex, waitForLogLimit(), asio::deferred))
+            .async_wait(asio::wait_for_one(), asio::use_awaitable);
 
     trace("remote build done");
 
-    if (!state->machine.empty())
-        machineName = state->machine;
-
-    /* The coroutine's handlers may still hold the logger, so close the log file now. */
+    /* Close the log file before the result is handled, as `buildWithHook` does. */
     remoteLogger->closeLogFile();
+    remoteLogger->onLogLimitExceeded = nullptr;
     bool logLimitHit = remoteLogger->logLimitExceeded;
     remoteLogger.reset();
 
-    if (!logLimitHit && !(state->outcome && std::holds_alternative<RemoteMachineUnavailable>(*state->outcome)))
+    bool unavailable = !error && std::holds_alternative<RemoteMachineUnavailable>(outcome);
+
+    if (!logLimitHit && !unavailable)
         timings.timesBuilt++;
     timings.stopTime = time(nullptr);
 
     if (logLimitHit) {
-        /* We cancelled the build, so `state->error` is only the aborted operation. */
+        /* We cancelled the build, so `error` is only the aborted operation. */
         outputLocks.unlock();
         co_return logLimitExceeded();
     }
 
-    if (state->error) {
+    if (error) {
         outputLocks.unlock();
+        /* The goal itself was cancelled. */
+        if (isCancellationException(error))
+            std::rethrow_exception(error);
         try {
-            std::rethrow_exception(state->error);
+            std::rethrow_exception(error);
         } catch (Interrupted &) {
             throw;
         } catch (Error & e) {
@@ -1863,13 +1832,13 @@ Goal::Co<std::optional<DerivationBuildingGoal::Result>> DerivationBuildingGoal::
         }
     }
 
-    if (std::get_if<RemoteMachineUnavailable>(&*state->outcome)) {
+    if (unavailable) {
         mcRunningBuilds.reset();
         outputLocks.unlock();
         co_return std::nullopt;
     }
 
-    auto & built = std::get<RemoteMachineBuilt>(*state->outcome);
+    auto & built = std::get<RemoteMachineBuilt>(outcome);
 
     if (auto * failure = built.result.tryGetFailure()) {
         outputLocks.unlock();
@@ -1888,20 +1857,8 @@ Goal::Co<std::optional<DerivationBuildingGoal::Result>> DerivationBuildingGoal::
     for (auto & [_, output] : builtOutputs)
         outputPaths.insert(output.outPath);
 
-    if (worker.settings.postBuildHook.get() != "") {
-        auto hookState = runPostBuildHook(worker.settings, worker.store, *logger, drvPath, outputPaths);
-        worker.childStarted(shared_from_this(), {hookState->out->readSide.get()}, false, false);
-        while (true) {
-            auto event = co_await WaitForChildEvent{};
-            if (auto * output = std::get_if<ChildOutput>(&event)) {
-                (*hookState->sink)(output->data);
-            } else if (std::get_if<ChildEOF>(&event)) {
-                hookState->complete();
-                worker.childTerminated(this);
-                break;
-            }
-        }
-    }
+    if (worker.settings.postBuildHook.get() != "")
+        co_await runPostBuildHook(worker.settings, worker.store, *logger, drvPath, outputPaths);
 
     /* It is now safe to delete the lock files, since all future
        lockers will see that the output paths are valid; they will
