@@ -112,7 +112,7 @@ private:
     std::unique_ptr<HookInstance> hookAccepted;
     std::string hookMachineName;
 
-    /** Skipped by this build only. Shared with the coroutine, which can outlive the goal. */
+    /** Skipped by this build only. */
     std::shared_ptr<std::set<const Machine *>> unreachableMachines = std::make_shared<std::set<const Machine *>>();
 #endif
 

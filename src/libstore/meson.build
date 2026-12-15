@@ -119,7 +119,7 @@ boost = dependency(
   include_type : 'system',
   # The same floor as nix-util's. The in-process remote builder needs at
   # least 1.80 for `asio::spawn` with completion tokens and cancellation.
-  version : '>=1.87.0',
+  version : '>=1.93.0',
 )
 # boost is a public dependency, but not a pkg-config dependency unfortunately.
 deps_public_no_pkgconfig += boost
