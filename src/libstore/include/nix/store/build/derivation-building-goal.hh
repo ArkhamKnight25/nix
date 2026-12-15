@@ -106,7 +106,7 @@ private:
      * @param canBuildLocally Whether we could start a local build right
      * now, which the hook uses to decide whether to postpone.
      */
-    Co<HookReply> tryBuildHook(const DerivationOptions<StorePath> & drvOptions);
+    Co<HookReply> tryBuildHook(const DerivationOptions<StorePath> & drvOptions, bool canBuildLocally);
 
 #ifndef _WIN32
     std::unique_ptr<HookInstance> hookAccepted;
@@ -124,10 +124,10 @@ private:
     };
 
     /** Asks the hook program if `build-hook` is not the default, else the worker's own remote builder. */
-    Co<RemoteReply> tryRemoteBuilder(const DerivationOptions<StorePath> & drvOptions);
+    Co<RemoteReply> tryRemoteBuilder(const DerivationOptions<StorePath> & drvOptions, bool canBuildLocally);
 
 #ifndef _WIN32
-    RemoteReply selectRemoteMachine(const DerivationOptions<StorePath> & drvOptions);
+    RemoteReply selectRemoteMachine(const DerivationOptions<StorePath> & drvOptions, bool amWilling);
 
     /** Returns `std::nullopt` if no machine could be reached. */
     Co<std::optional<Result>> buildRemotely(

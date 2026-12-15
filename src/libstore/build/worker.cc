@@ -27,6 +27,7 @@ Worker::Worker(Store & store, Store & evalStore)
     : settings(nix::settings.getWorkerSettings())
     , buildSemaphore(ex, settings.maxBuildJobs)
     , substitutionSemaphore(ex, std::max<std::size_t>(settings.maxSubstitutionJobs, 1))
+    , hookSemaphore(ex, 1)
     , act(*logger, actRealise)
     , actDerivations(*logger, actBuilds)
     , actSubstitutions(*logger, actCopyPaths)
@@ -263,21 +264,6 @@ void Worker::run(const Goals & _topGoals)
     checkInterrupt();
     if (runError)
         std::rethrow_exception(runError);
-}
-
-void Worker::waitForHook(GoalPtr goal)
-{
-    goal->trace("wait for the build hook");
-    addToWeakGoals(wantingHook, goal);
-}
-
-void Worker::releaseHook()
-{
-    hookBusy = false;
-    for (auto & i : wantingHook)
-        if (auto goal = i.lock())
-            wakeUp(goal);
-    wantingHook.clear();
 }
 
 Machines & Worker::remoteMachines()
