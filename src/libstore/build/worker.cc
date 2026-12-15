@@ -231,6 +231,7 @@ void Worker::run(const Goals & _topGoals)
             /* No new builds are expected. */
             buildSemaphore.cancel();
             substitutionSemaphore.cancel();
+            hookSemaphore.cancel();
         });
     });
 
