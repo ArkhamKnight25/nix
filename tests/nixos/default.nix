@@ -75,20 +75,6 @@ let
       ];
     };
 
-  otherNixes.nix_2_3.setNixPackage =
-    { lib, pkgs, ... }:
-    {
-      imports = [ checkOverrideNixVersion ];
-      nix.package = lib.mkForce (
-        nixpkgs-23-11.legacyPackages.${pkgs.stdenv.hostPlatform.system}.nixVersions.nix_2_3.overrideAttrs
-          (o: {
-            meta = o.meta // {
-              knownVulnerabilities = [ ];
-            };
-          })
-      );
-    };
-
   otherNixes.nix_2_13.setNixPackage =
     { lib, pkgs, ... }:
     {
@@ -123,6 +109,28 @@ in
   remoteBuildsSshNg = runNixOSTest ./remote-builds-ssh-ng.nix;
 
   remoteBuildsSshNgCluster = runNixOSTest ./remote-builds-ssh-ng-cluster.nix;
+
+  remoteBuildsSshNg_daemon_nix_2_3 = runNixOSTest {
+    name = "remoteBuildsSshNg_daemon_nix_2_3";
+    imports = [ ./remote-builds-ssh-ng.nix ];
+    builders.config =
+      { lib, pkgs, ... }:
+      let
+        oldNix =
+          nixpkgs-23-11.legacyPackages.${pkgs.stdenv.hostPlatform.system}.nixVersions.nix_2_3.overrideAttrs
+            (o: {
+              meta = o.meta // {
+                knownVulnerabilities = [ ];
+              };
+            });
+      in
+      {
+        environment.etc."old-nix-daemon".source = pkgs.writeShellScript "old-nix-daemon" ''
+          echo "$(${oldNix}/bin/nix-daemon --version) $*" >> /root/old-daemon-used
+          exec ${oldNix}/bin/nix-daemon "$@"
+        '';
+      };
+  };
 
 }
 // lib.concatMapAttrs (

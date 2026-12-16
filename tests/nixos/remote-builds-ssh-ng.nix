@@ -72,7 +72,7 @@ in
           nix.distributedBuilds = true;
           nix.buildMachines = [
             {
-              hostName = "builder";
+              hostName = "builder?remote-program=/etc/old-nix-daemon";
               sshUser = "root";
               sshKey = "/root/.ssh/id_ed25519";
               system = "i686-linux";
@@ -145,7 +145,10 @@ in
         # The build runs in-process on the ssh-ng machine, not through a hook.
         out2 = client.succeed("nix-build ${expr nodes.client 2} -vvv 2> debug-output")
         builder.succeed(f"test -e {out2.strip()}")
-        client.succeed("grep -q \"on 'ssh-ng://root@builder'\" debug-output")
+        client.succeed("grep -q \"on 'ssh-ng://root@builder\" debug-output")
+        used = builder.succeed("cat /root/old-daemon-used")
+        print("old daemon used:", used)
+        assert used.count("(Nix) 2.3") >= 2, used
         client.succeed("grep -q 'remote build done' debug-output")
         client.fail("grep -q 'starting build hook' debug-output")
       '';
