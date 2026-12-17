@@ -1,0 +1,218 @@
+name: "temporary: v12 checks"
+
+# Only for this temporary branch. Not part of any pull request.
+on:
+  push:
+    branches:
+      - tmp-v12-checks
+
+permissions: read-all
+
+# With pipefail, unlike the default.
+defaults:
+  run:
+    shell: bash
+
+env:
+  BASE: d70e800e9
+  V12: 6240e63ea9b0e9c78624b774e55a4077356fce43
+
+jobs:
+  each-commit:
+    strategy:
+      fail-fast: false
+      matrix:
+        commit: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+    name: commit ${{ matrix.commit }} alone
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/install-nix-action
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          dogfood: true
+          extra_nix_config: |
+            sandbox = true
+            experimental-features = nix-command flakes
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build this commit and run its unit tests
+        run: |
+          git checkout "$(git rev-list --reverse "$BASE..$V12" | sed -n "${COMMIT}p")"
+          git log -1 --oneline
+          targets=(.#nix-cli .#nix-store-tests.tests.run)
+          # Commit 1 adds a test that only builds since commit 4.
+          if [ "$COMMIT" -ge 4 ]; then targets+=(.#nix-util-tests.tests.run); fi
+          nix build -L "${targets[@]}"
+        env:
+          COMMIT: ${{ matrix.commit }}
+
+  functional:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: with the check-only tests
+            target: .#nix-util-tests.tests.run .#nix-store-tests.tests.run .#nix-functional-tests
+          - name: against the daemon
+            target: .#hydraJobs.tests.daemonCompat.x86_64-linux.againstSelf
+    name: functional tests ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/install-nix-action
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          dogfood: true
+          extra_nix_config: |
+            sandbox = true
+            experimental-features = nix-command flakes
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run the tests
+        run: |
+          read -ra targets <<< "$TARGET"
+          nix build -L "${targets[@]}"
+        env:
+          TARGET: ${{ matrix.target }}
+
+  guards:
+    strategy:
+      fail-fast: false
+      matrix:
+        guard: [unwinding, postpone]
+    name: the ${{ matrix.guard }} test fails without its fix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/install-nix-action
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          dogfood: true
+          extra_nix_config: |
+            sandbox = true
+            experimental-features = nix-command flakes
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Take the fix out and expect the test to fail
+        run: |
+          if [ "$GUARD" = unwinding ]; then
+            file=src/libutil/include/nix/util/serialise-async.hh
+            # The second check is the one of the sink.
+            perl -0pi -e 's/(uncaught_exceptions\(\).*?)if \(std::uncaught_exceptions\(\)\)/$1if (false)/s' "$file"
+            git diff --exit-code && exit 1
+            nix build -L .#nix-util-tests
+            status=0
+            _NIX_TEST_UNIT_DATA="$PWD/src/libutil-tests/data" timeout 120 ./result/bin/nix-util-tests \
+              --gtest_filter='*writeWhileUnwindingDoesNotSuspend*' 2>&1 | tee log || status=$?
+            grep -q "RUN.*writeWhileUnwindingDoesNotSuspend" log
+          else
+            file=src/libstore/build/derivation-building-goal.cc
+            perl -0pi -e 's/(    auto hookSlot = [^\n]*\n)(.*?)(    bool canBuildLocally = haveBuildSlot[^\n]*\n)/$3$1$2/s' "$file"
+            git diff --exit-code && exit 1
+            status=0
+            nix build -L --impure --expr "
+              (builtins.getFlake \"git+file://$PWD\").packages.x86_64-linux.nix-functional-tests.overrideAttrs (old: {
+                mesonCheckFlags = old.mesonCheckFlags ++ [ \"build-hook-postpone-queued\" ];
+              })" 2>&1 | tee log || status=$?
+            grep -q "a goal claimed a local slot that was taken" log
+          fi
+          [ "$status" -ne 0 ] || { echo "the test passes without the fix"; exit 1; }
+        env:
+          GUARD: ${{ matrix.guard }}
+
+  repeat:
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [idle, busy]
+    name: timing tests 20 times, ${{ matrix.load }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/install-nix-action
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          dogfood: true
+          extra_nix_config: |
+            sandbox = true
+            experimental-features = nix-command flakes
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Repeat the tests that depend on timing
+        run: |
+          burn=0
+          if [ "$LOAD" = busy ]; then burn=$(($(nproc) * 2)); fi
+          nix build -L --impure --expr "
+            (builtins.getFlake \"git+file://$PWD\").packages.x86_64-linux.nix-functional-tests.overrideAttrs (old: {
+              preCheck = \"for _ in \\\$(seq $burn); do while :; do :; done > /dev/null 2>&1 & done\";
+              mesonCheckFlags = old.mesonCheckFlags ++ [
+                \"--repeat=20\" \"--num-processes=1\" \"--timeout-multiplier=3\"
+                \"build-remote-inprocess-upload-lock\" \"build-remote-inprocess-log-limit-burst\"
+                \"build-remote-inprocess-slots\" \"build-hook-postpone-queued\"
+                \"build-hook-partial-line\" \"build-remote-inprocess-ssh-startup\"
+              ];
+            })"
+        env:
+          LOAD: ${{ matrix.load }}
+
+  build-tree:
+    name: legacy-ssh test from a build tree
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/install-nix-action
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          dogfood: true
+          extra_nix_config: |
+            sandbox = true
+            experimental-features = nix-command flakes
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build in the dev shell and run the test
+        run: |
+          nix develop --configure
+          nix develop --command ninja -C build
+          nix develop --command meson test -C build --print-errorlogs build-remote-inprocess-legacy-ssh
+
+  nixos:
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [remoteBuilds, remoteBuildsSshNg, remoteBuildsSshNgCluster, remoteBuildsSshNg_daemon_nix_2_3]
+    name: NixOS test ${{ matrix.test }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/install-nix-action
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          dogfood: true
+          extra_nix_config: |
+            sandbox = true
+            experimental-features = nix-command flakes
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run the NixOS test
+        run: nix build -L ".#hydraJobs.tests.$TEST"
+        env:
+          TEST: ${{ matrix.test }}
