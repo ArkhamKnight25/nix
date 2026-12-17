@@ -1,5 +1,6 @@
 #include "nix/store/machine-selection.hh"
 #include "nix/util/file-system.hh"
+#include "nix/util/terminal.hh"
 
 #include <gtest/gtest.h>
 
@@ -89,6 +90,23 @@ TEST(machineSelection, escapeUriMakesAStoreUriAPathComponent)
     EXPECT_EQ(escapeUri("/var/lib/nix"), "_var_lib_nix");
 }
 
+TEST(machineSelection, noMachineMessageListsTheRequestAndEveryMachine)
+{
+    Machines machines{
+        testMachine("ssh://a", 1.0f, 2, {"big-parallel"}, {"kvm"}),
+        testMachine("ssh://b"),
+    };
+    EXPECT_EQ(
+        stripANSIEscapes(noMachineAvailableMessage(machines, "foo.drv", "OTHER_ARCH-OTHER_OS", {"benchmark"})),
+        "Failed to find a machine for remote build!\n"
+        "derivation: foo.drv\n"
+        "required (system, features): (OTHER_ARCH-OTHER_OS, [benchmark])\n"
+        "2 available machines:\n"
+        "(systems, maxjobs, supportedFeatures, mandatoryFeatures)\n"
+        "([TEST_ARCH-TEST_OS], 2, [big-parallel], [kvm])\n"
+        "([TEST_ARCH-TEST_OS], 1, [], [])");
+}
+
 #ifndef _WIN32 // Slot locks are named after the store URI, whose `:` Windows does not allow.
 
 class MachineSlotTest : public ::testing::Test
@@ -156,6 +174,13 @@ TEST_F(MachineSlotTest, skippedMachinesArePassedOver)
 
     /* Skipping a machine once does not disable it. */
     EXPECT_EQ(std::get<AcquiredMachine>(acquire(machines)).machine, &machines[0]);
+}
+
+TEST_F(MachineSlotTest, aDisabledMachineIsPassedOver)
+{
+    Machines machines{testMachine("ssh://a"), testMachine("ssh://b")};
+    machines[0].enabled = false;
+    EXPECT_EQ(std::get<AcquiredMachine>(acquire(machines)).machine, &machines[1]);
 }
 
 TEST_F(MachineSlotTest, uploadLockIsPerMachine)
