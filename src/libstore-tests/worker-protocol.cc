@@ -1025,6 +1025,86 @@ TEST_F(WorkerProtoTest, handshake_client_truncated_replay_throws)
     });
 }
 
+TEST_F(WorkerProtoTest, processStderr_uses_the_connection_logger)
+{
+    struct RecordingLogger : Logger
+    {
+        std::vector<std::string> events;
+
+        void log(Verbosity lvl, std::string_view s) noexcept override
+        {
+            events.push_back("log " + std::string{s});
+        }
+
+        void logEI(const ErrorInfo & ei) noexcept override {}
+
+        void startActivity(
+            ActivityId act,
+            Verbosity lvl,
+            ActivityType type,
+            const std::string & s,
+            std::span<const Field> fields,
+            ActivityId parent) noexcept override
+        {
+            events.push_back("start " + s);
+        }
+
+        void stopActivity(ActivityId act) noexcept override
+        {
+            events.push_back("stop");
+        }
+
+        void result(ActivityId act, ResultType type, std::span<const Field> fields) noexcept override
+        {
+            events.push_back("result");
+        }
+    };
+
+    struct StringBufferedSource : BufferedSource
+    {
+        std::string_view s;
+
+        StringBufferedSource(std::string_view s)
+            : s(s)
+        {
+        }
+
+        size_t readUnbuffered(char * data, size_t len) override
+        {
+            if (s.empty())
+                throw EndOfFile("end of string reached");
+            auto n = s.copy(data, len);
+            s.remove_prefix(n);
+            return n;
+        }
+    };
+
+    struct TestConnection : WorkerProto::BasicClientConnection
+    {
+        using BasicClientConnection::BasicClientConnection;
+
+        void closeWrite() override {}
+    };
+
+    StringSink messages;
+    messages << STDERR_NEXT << "a line\n";
+    messages << STDERR_START_ACTIVITY << 7 << std::to_underlying(lvlInfo) << std::to_underlying(actBuild)
+             << "an activity" << 0 /* fields */ << 0 /* parent */;
+    messages << STDERR_RESULT << 7 << std::to_underlying(resBuildLogLine) << 0 /* fields */;
+    messages << STDERR_STOP_ACTIVITY << 7;
+    messages << STDERR_LAST;
+
+    NullBufferedSink to;
+    StringBufferedSource from(messages.s);
+    RecordingLogger recorded;
+    TestConnection conn(to, from);
+    conn.protoVersion = defaultVersion;
+    conn.messageLogger = &recorded;
+
+    EXPECT_FALSE(conn.processStderrReturn());
+    EXPECT_EQ(recorded.events, (std::vector<std::string>{"log a line", "start an activity", "result", "stop"}));
+}
+
 #ifndef _WIN32
 TEST_F(WorkerProtoTest, handshake_over_async_streams)
 {

@@ -70,6 +70,7 @@ sources = files(
   'pathlocks.cc',
   'realisation.cc',
   'references.cc',
+  'remote-store-connection.cc',
   's3-binary-cache-store.cc',
   's3-url.cc',
   'serve-protocol.cc',
