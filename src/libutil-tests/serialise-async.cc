@@ -7,6 +7,7 @@
 #include <csignal>
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/cancellation_signal.hpp>
+#include <boost/asio/detached.hpp>
 #include <boost/asio/error.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/use_future.hpp>
@@ -464,6 +465,36 @@ TEST_F(AsyncFdTest, writeWhileUnwindingDoesNotSuspend)
     ASSERT_TRUE(ready(write));
     ASSERT_NO_THROW(write.get());
     EXPECT_EQ(uncaughtSeenByOthers, 0);
+}
+
+TEST(AsyncFd, destroyingTheContextUnwindsASuspendedRead)
+{
+    Pipe pipe;
+    pipe.create();
+    bool unwound = false;
+    {
+        asio::io_context ctx;
+        asio::spawn(
+            ctx,
+            [&](asio::yield_context yield) {
+                Finally mark([&] { unwound = true; });
+                PushActivity push(1234);
+                AsyncFdSource source(ctx, yield, std::move(pipe.readSide));
+                char c;
+                source(&c, 1);
+            },
+            asio::detached);
+        ctx.poll();
+        ASSERT_FALSE(unwound);
+    }
+    EXPECT_TRUE(unwound);
+    EXPECT_EQ(getCurActivity(), 0u);
+
+    /* The read side went with the coroutine. */
+    auto oldHandler = ::signal(SIGPIPE, SIG_IGN);
+    Finally restoreHandler([&] { ::signal(SIGPIPE, oldHandler); });
+    EXPECT_EQ(::write(pipe.writeSide.get(), "x", 1), -1);
+    EXPECT_EQ(errno, EPIPE);
 }
 
 TEST_F(AsyncFdTest, closeDropsUnflushedData)

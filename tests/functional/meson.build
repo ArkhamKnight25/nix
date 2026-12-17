@@ -65,6 +65,7 @@ suites = [
       'build-hook-configured.sh',
       'build-hook-interrupt-queued.sh',
       'build-hook-interrupt-reply.sh',
+      'build-hook-no-reply.sh',
       'build-hook-partial-line.sh',
       'build-hook-postpone-queued.sh',
       'build-hook-program.sh',
@@ -295,6 +296,7 @@ foreach suite : suites
       suite : suite_name,
       env : {
         'ASAN_OPTIONS' : asan_options,
+        'UBSAN_OPTIONS' : 'halt_on_error=1:abort_on_error=1:print_stacktrace=1',
         '_NIX_TEST_SOURCE_DIR' : meson.current_source_dir(),
         '_NIX_TEST_BUILD_DIR' : meson.current_build_dir(),
         'TEST_SUITE_NAME' : suite_name,
