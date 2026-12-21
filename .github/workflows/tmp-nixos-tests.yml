@@ -1,0 +1,40 @@
+name: "temporary: NixOS tests for the rebased branch"
+
+# Only for this temporary branch. Not part of any pull request.
+on:
+  push:
+    branches:
+      - tmp-rebased-nixos-tests
+
+permissions: read-all
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  nixos:
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [remoteBuilds, remoteBuildsSshNg, remoteBuildsSshNgCluster, remoteBuildsSshNg_daemon_nix_2_3]
+    name: NixOS test ${{ matrix.test }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/install-nix-action
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          dogfood: true
+          extra_nix_config: |
+            sandbox = true
+            experimental-features = nix-command flakes
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run the NixOS test
+        run: nix build -L ".#hydraJobs.tests.$TEST"
+        env:
+          TEST: ${{ matrix.test }}
