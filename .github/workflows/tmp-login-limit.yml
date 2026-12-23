@@ -1,0 +1,50 @@
+name: "temporary: ssh login limit test"
+
+# Only for this temporary branch. Not part of any pull request.
+on:
+  push:
+    branches:
+      - test-ssh-login-limit
+
+permissions: read-all
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  nixos:
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [branch, before]
+        test: [remoteBuildsSshNgLoginLimit, remoteBuildsSshNgLoginLimit_stock]
+    name: ${{ matrix.test }} (${{ matrix.code }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The same test on the code the branch started from. There the builds go
+      # through the hook, so the last two checks do not apply.
+      - name: Go back to the code before the branch
+        if: matrix.code == 'before'
+        run: |
+          git checkout --quiet --detach 2984107c252701cd23103cdc6b8ac2b229ebe7a9
+          git checkout --quiet "$GITHUB_SHA" -- tests/nixos
+          sed -i -e '/remote build done/d' -e '/starting build hook/d' tests/nixos/remote-builds-ssh-ng-login-limit.nix
+          git status --short
+      - uses: ./.github/actions/install-nix-action
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          dogfood: true
+          extra_nix_config: |
+            sandbox = true
+            experimental-features = nix-command flakes
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run the NixOS test
+        run: nix build -L ".#hydraJobs.tests.$TEST"
+        env:
+          TEST: ${{ matrix.test }}

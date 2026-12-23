@@ -114,6 +114,14 @@ in
 
   remoteBuildsSshNgLoginLimit = runNixOSTest ./remote-builds-ssh-ng-login-limit.nix;
 
+  # Temporary: sshd's own default limit, with more builds.
+  remoteBuildsSshNgLoginLimit_stock = runNixOSTest {
+    name = "remoteBuildsSshNgLoginLimit_stock";
+    imports = [ ./remote-builds-ssh-ng-login-limit.nix ];
+    builds = 32;
+    builders.config = { };
+  };
+
   # A daemon with a protocol older than 1.32 gets its inputs one path at a time.
   remoteBuildsSshNg_daemon_nix_2_3 = runNixOSTest {
     name = "remoteBuildsSshNg_daemon_nix_2_3";
