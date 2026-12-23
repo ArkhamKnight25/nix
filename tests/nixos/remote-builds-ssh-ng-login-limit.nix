@@ -58,8 +58,6 @@ in
         {
           imports = [ test.config.builders.config ];
           services.openssh.enable = true;
-          # Log every refused login, not only the first.
-          services.openssh.settings.LogLevel = "VERBOSE";
           virtualisation.writableStore = true;
           virtualisation.memorySize = 2048;
           nix.settings.sandbox = true;
@@ -133,8 +131,7 @@ in
 
         # What happened, whether or not the builds passed.
         refused = client.execute("grep -c 'cannot build on' build.log")[1].strip()
-        dropped = builder.execute("journalctl --no-pager | grep -c 'past MaxStartups'")[1].strip()
-        print(f"RESULT builds={builds} exit={status} failed-logins={refused} dropped-by-sshd={dropped}")
+        print(f"RESULT builds={builds} exit={status} failed-logins={refused}")
         print(client.execute("grep -E 'cannot build on|error:' build.log | sort | uniq -c | head -n 40")[1])
         print(builder.execute("journalctl --no-pager | grep MaxStartups | head -n 10")[1])
 
