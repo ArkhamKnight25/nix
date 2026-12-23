@@ -5,6 +5,9 @@ on:
   push:
     branches:
       - test-ssh-login-limit
+    paths:
+      - src/**
+      - tests/**
 
 permissions: read-all
 
@@ -41,7 +44,7 @@ jobs:
           git checkout --quiet "$GITHUB_SHA" -- tests/nixos
           sed -i -e '/remote build done/d' -e '/starting build hook/d' tests/nixos/remote-builds-ssh-ng-login-limit.nix
           git status --short
-      - uses: ./.github/actions/install-nix-action
+      - uses: ./.github/actions/install-nix-action # zizmor: ignore[self-repository]
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           dogfood: true
