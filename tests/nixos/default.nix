@@ -112,6 +112,8 @@ in
 
   remoteBuildsSshNgCluster = runNixOSTest ./remote-builds-ssh-ng-cluster.nix;
 
+  remoteBuildsSshNgLoginLimit = runNixOSTest ./remote-builds-ssh-ng-login-limit.nix;
+
   # A daemon with a protocol older than 1.32 gets its inputs one path at a time.
   remoteBuildsSshNg_daemon_nix_2_3 = runNixOSTest {
     name = "remoteBuildsSshNg_daemon_nix_2_3";
