@@ -12,6 +12,7 @@
 #include "nix/util/async.hh"
 #include "nix/store/machines.hh"
 
+#include <boost/asio/spawn.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/thread_pool.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -89,6 +90,15 @@ public:
     {
         co_await channel.async_receive(asio::use_awaitable);
         co_return Handle(*this);
+    }
+
+    /**
+     * The same for a stackful coroutine.
+     */
+    Handle asyncAcquire(asio::yield_context yield)
+    {
+        channel.async_receive(yield);
+        return Handle(*this);
     }
 
     /**
@@ -258,6 +268,17 @@ public:
      * One goal at a time asks the build hook.
      */
     AsyncSemaphore hookSemaphore;
+
+    /**
+     * One build at a time connects to a machine, whose sshd refuses logins
+     * when too many are in progress (`MaxStartups`). By store URI.
+     */
+    std::map<std::string, AsyncSemaphore> connectSemaphores;
+
+    /**
+     * Machines that could not be reached. They are not tried again.
+     */
+    std::set<const Machine *> unreachableMachines;
 
     const Activity act;
     const Activity actDerivations;

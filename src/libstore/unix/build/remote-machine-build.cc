@@ -93,6 +93,13 @@ bool machineRunsInProcess(const Machine & machine)
     }
 }
 
+static AsyncSemaphore::Handle acquireConnectTurn(AsyncSemaphore & semaphore, asio::yield_context yield)
+{
+    /* As in `AsyncFdSource`. */
+    PushActivity noActivity(0);
+    return semaphore.asyncAcquire(yield);
+}
+
 static void
 acquireUploadLock(Descriptor lock, std::string_view storeUri, asio::io_context & ctx, asio::yield_context yield)
 {
@@ -134,32 +141,34 @@ std::optional<BuildResult> buildOnRemoteMachine(
 
     auto currentLoad = getCurrentLoadDir(store);
 
-    /* Skip an unreachable machine for this build only. One refused connection (an sshd at
-       `MaxStartups`) must not take it out of service for the rest of the invocation. */
     std::shared_ptr<Store> sshStore;
     std::string storeUri;
-    auto unreachableOwned = req.unreachable ? req.unreachable : std::make_shared<std::set<const Machine *>>();
-    auto & unreachable = *unreachableOwned;
     bool failedOver = false;
     while (true) {
         storeUri = acquired.machine->storeUri.render();
-        try {
-            Activity act(*logger, lvlTalkative, actUnknown, fmt("connecting to '%s'", storeUri));
-            sshStore = openMachineStore(req, *acquired.machine, ctx, yield);
-            sshStore->connect();
-            break;
-        } catch (Interrupted &) {
-            throw;
-        } catch (std::exception & e) {
-            if (yield.cancelled() != asio::cancellation_type::none)
+        auto turn = acquireConnectTurn(
+            req.connectSemaphores.try_emplace(storeUri, yield.get_executor(), 1).first->second, yield);
+        /* Another build may have failed to reach it while this one waited. */
+        if (!req.unreachableMachines.contains(acquired.machine)) {
+            try {
+                Activity act(*logger, lvlTalkative, actUnknown, fmt("connecting to '%s'", storeUri));
+                sshStore = openMachineStore(req, *acquired.machine, ctx, yield);
+                sshStore->connect();
+                break;
+            } catch (Interrupted &) {
                 throw;
-            printError("cannot build on '%s': %s", storeUri, e.what());
-            unreachable.insert(acquired.machine);
-            failedOver = true;
+            } catch (std::exception & e) {
+                if (yield.cancelled() != asio::cancellation_type::none)
+                    throw;
+                printError("cannot build on '%s': %s", storeUri, e.what());
+                req.unreachableMachines.insert(acquired.machine);
+            }
         }
+        failedOver = true;
 
         acquired.slotLock.close();
-        auto selection = acquireMachineSlot(currentLoad, machines, req.neededSystem, req.requiredFeatures, unreachable);
+        auto selection =
+            acquireMachineSlot(currentLoad, machines, req.neededSystem, req.requiredFeatures, req.unreachableMachines);
         if (std::holds_alternative<NoMachine>(selection))
             return std::nullopt;
         acquired = std::get<AcquiredMachine>(std::move(selection));

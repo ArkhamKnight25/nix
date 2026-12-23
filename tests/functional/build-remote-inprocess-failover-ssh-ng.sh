@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-# An `ssh-ng` machine that cannot be started is passed over per build, and
-# errors name the machine that ran the build.
+# An `ssh-ng` machine that cannot be started is tried once and then passed over,
+# and errors name the machine that ran the build.
 
 source common.sh
 
@@ -17,7 +17,7 @@ unreachable="ssh-ng://localhost?remote-program=$TEST_ROOT/no-such-program - - 1 
 reachable="ssh-ng://localhost - - 1 1"
 
 # A chain, so that each build is selected at load 0 and the speed factor
-# picks the unreachable machine.
+# would pick the unreachable machine both times.
 # shellcheck disable=SC2016
 outPaths=$(timeout 200 nix-build --store "file://$cache" -j0 --no-out-link -vvv \
   --builders "$unreachable ; $reachable" -E '
@@ -31,9 +31,11 @@ for outPath in $outPaths; do
     nix path-info --store "file://$cache" "$outPath"
 done
 
-[[ $(grep -c "building '.*-inprocess-failover-ssh-ng-[ab].drv' on 'ssh-ng://localhost?remote-program" "$log") -eq 2 ]]
-[[ $(grep -c "cannot build on 'ssh-ng://localhost?remote-program=.*no-such-program" "$log") -eq 2 ]]
-[[ $(grep -c "building '.*-inprocess-failover-ssh-ng-[ab].drv' on 'ssh-ng://localhost' instead" "$log") -eq 2 ]]
+grepQuiet "building '.*-inprocess-failover-ssh-ng-a.drv' on 'ssh-ng://localhost?remote-program" "$log"
+[[ $(grep -c "cannot build on 'ssh-ng://localhost?remote-program=.*no-such-program" "$log") -eq 1 ]]
+[[ $(grep -c "building '.*-inprocess-failover-ssh-ng-[ab].drv' on 'ssh-ng://localhost' instead" "$log") -eq 1 ]]
+grepQuiet "building '.*-inprocess-failover-ssh-ng-b.drv' on 'ssh-ng://localhost'" "$log"
+grepQuietInverse "building '.*-inprocess-failover-ssh-ng-b.drv' on 'ssh-ng://localhost?remote-program" "$log"
 [[ $(grep -c "remote build done" "$log") -eq 2 ]]
 
 grepQuietInverse "starting build hook '" "$log"

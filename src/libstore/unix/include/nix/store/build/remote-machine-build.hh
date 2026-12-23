@@ -2,6 +2,7 @@
 ///@file
 
 #include "nix/store/build-result.hh"
+#include "nix/store/build/worker.hh"
 #include "nix/store/derivations.hh"
 #include "nix/store/machine-selection.hh"
 #include "nix/store/machines.hh"
@@ -10,6 +11,7 @@
 #include "nix/util/serialise-async.hh"
 
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -35,7 +37,11 @@ struct RemoteMachineBuildRequest
 
     std::function<void(const std::string &)> onMachine;
 
-    std::shared_ptr<std::set<const Machine *>> unreachable;
+    /** `Worker::connectSemaphores` */
+    std::map<std::string, AsyncSemaphore> & connectSemaphores;
+
+    /** `Worker::unreachableMachines` */
+    std::set<const Machine *> & unreachableMachines;
 };
 
 /**

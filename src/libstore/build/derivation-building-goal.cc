@@ -1528,7 +1528,8 @@ DerivationBuildingGoal::selectRemoteMachine(const DerivationOptions<StorePath> &
     auto currentLoad = getCurrentLoadDir(worker.store);
     createDirs(currentLoad);
 
-    auto selection = acquireMachineSlot(currentLoad, machines, neededSystem, requiredFeatures, *unreachableMachines);
+    auto selection =
+        acquireMachineSlot(currentLoad, machines, neededSystem, requiredFeatures, worker.unreachableMachines);
 
     if (auto * noMachine = std::get_if<NoMachine>(&selection)) {
         if (*noMachine == NoMachine::AllBusy && !canBuildLocally)
@@ -1685,7 +1686,8 @@ Goal::Co<std::optional<DerivationBuildingGoal::Result>> DerivationBuildingGoal::
         .wantedOutputs = std::move(wantedOutputs),
         .messageLogger = remoteLogger,
         .onMachine = [&](const std::string & storeUri) { machineName = storeUri; },
-        .unreachable = unreachableMachines,
+        .connectSemaphores = worker.connectSemaphores,
+        .unreachableMachines = worker.unreachableMachines,
     };
 
     timings.startTime = time(nullptr); // inexact

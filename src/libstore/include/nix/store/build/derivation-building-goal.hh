@@ -120,11 +120,6 @@ private:
      */
     Co<RemoteReply> tryBuildHook(const DerivationOptions<StorePath> & drvOptions, bool haveBuildSlot);
 
-#ifndef _WIN32
-    /** Skipped by this build only. */
-    std::shared_ptr<std::set<const Machine *>> unreachableMachines = std::make_shared<std::set<const Machine *>>();
-#endif
-
     /** Asks the hook program if `build-hook` is not the default or the chosen machine is not an `ssh-ng` one. */
     Co<RemoteReply> tryRemoteBuilder(const DerivationOptions<StorePath> & drvOptions, bool haveBuildSlot);
 
