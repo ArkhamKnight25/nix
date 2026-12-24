@@ -1,0 +1,224 @@
+diff --git a/src/libstore/build/derivation-building-goal.cc b/src/libstore/build/derivation-building-goal.cc
+--- a/src/libstore/build/derivation-building-goal.cc
++++ b/src/libstore/build/derivation-building-goal.cc
+@@ -727,7 +727,9 @@
+                     .builtOutputs = checkPathValidity(initialOutputs).second,
+                 }};
+ 
+-            auto reply = co_await tryRemoteBuilder(drvOptions, buildSlot.has_value());
++            printError("LAB ask: %s asks for a machine (process %d)", drv->name, getpid());
++            auto reply = co_await tryRemoteBuilder(drvOptions, buildSlot.has_value()); // this was line 730
++            printError("LAB ask: %s got answer %d (process %d)", drv->name, int(reply.kind), getpid());
+             switch (reply.kind) {
+             case rpAccept:
+                 /* The local build slot, if any, is not needed for a remote build. */
+@@ -763,7 +765,9 @@
+                             lvlWarn,
+                             actBuildWaiting,
+                             fmt("waiting for a machine to build '%s'", Magenta(worker.store.printStorePath(drvPath))));
+-                    co_await waitForAWhile();
++                    printError("LAB later: %s waits, no slot is free (second %d)", drv->name, time(nullptr) % 60);
++                    co_await waitForAWhile(); // this was line 766
++                    printError("LAB later: %s asks again (second %d)", drv->name, time(nullptr) % 60);
+                 }
+                 valid = co_await acquireResources(outputLocks);
+                 if (valid)
+@@ -1392,7 +1396,9 @@
+     co_return RemoteReply{};
+ #else
+     /* Wait before the checks below: the goal holding the hook may hear `decline-permanently`. */
+-    auto hookSlot = co_await worker.hookSemaphore.asyncAcquire();
++    printError("LAB helper: %s stands in the queue", drv->name);
++    auto hookSlot = co_await worker.hookSemaphore.asyncAcquire(); // this was line 1395
++    printError("LAB helper: %s may ask now", drv->name);
+ 
+     /* Also after the wait: the goals ahead of us may have taken the free slots. */
+     bool canBuildLocally = haveBuildSlot || worker.buildSemaphore.canAcquireNow();
+@@ -1464,7 +1470,8 @@
+         hook->partialLine = std::move(line);
+     }
+ 
+-    debug("hook reply is '%1%'", *reply);
++    debug("hook reply is '%1%'", *reply); // this was line 1467
++    printError("LAB helper: %s got the answer %s", drv->name, *reply);
+ 
+     if (*reply == "decline" || *reply == "postpone") {
+         worker.hook = std::move(hook);
+@@ -1527,6 +1534,8 @@
+ 
+     auto currentLoad = getCurrentLoadDir(worker.store);
+     createDirs(currentLoad);
++    printError("LAB list: %s needs %s, machines: %d, build here: %s", drv->name, neededSystem, machines.size(), canBuildLocally ? "yes" : "no");
++    printError("LAB list: slot files are in %s", PathFmt(currentLoad));
+ 
+     auto selection = acquireMachineSlot(currentLoad, machines, neededSystem, requiredFeatures, *unreachableMachines);
+ 
+@@ -1741,6 +1750,7 @@
+             .async_wait(asio::wait_for_one(), asio::use_awaitable);
+ 
+     trace("remote build done");
++    printError("LAB end: %s, first to end: %d, error: %s, result: %s", drv->name, order[0], error ? "yes" : "no", result ? "yes" : "no");
+ 
+     /* Close the log file before the result is handled, as `buildWithHook` does. */
+     remoteLogger->closeLogFile();
+diff --git a/src/libstore/machine-selection.cc b/src/libstore/machine-selection.cc
+--- a/src/libstore/machine-selection.cc
++++ b/src/libstore/machine-selection.cc
+@@ -95,6 +95,7 @@
+                 ++load;
+             }
+         }
++        printError("LAB look: %s has %d of %d slots busy", m.storeUri.render(), load, m.maxJobs);
+         if (!free) {
+             continue;
+         }
+@@ -116,6 +117,7 @@
+ #  endif
+ #endif
+ 
++    printError("LAB slot: took %s, lock file number %d", bestMachine->storeUri.render(), bestSlotLock.get());
+     return AcquiredMachine{
+         .machine = bestMachine,
+         .slotLock = std::move(bestSlotLock),
+diff --git a/src/libstore/unix/build/remote-machine-build.cc b/src/libstore/unix/build/remote-machine-build.cc
+--- a/src/libstore/unix/build/remote-machine-build.cc
++++ b/src/libstore/unix/build/remote-machine-build.cc
+@@ -145,8 +145,10 @@
+         storeUri = acquired.machine->storeUri.render();
+         try {
+             Activity act(*logger, lvlTalkative, actUnknown, fmt("connecting to '%s'", storeUri));
+-            sshStore = openMachineStore(req, *acquired.machine, ctx, yield);
+-            sshStore->connect();
++            printError("LAB connect: %s calls %s", req.drv->name, storeUri);
++            sshStore = openMachineStore(req, *acquired.machine, ctx, yield); // this was line 148
++            sshStore->connect(); // this was line 149
++            printError("LAB connect: %s is connected", req.drv->name);
+             break;
+         } catch (Interrupted &) {
+             throw;
+@@ -172,8 +174,10 @@
+     if (req.onMachine)
+         req.onMachine(storeUri);
+ 
+-    AutoCloseFD uploadLock = openUploadLock(currentLoad, storeUri);
+-    acquireUploadLock(uploadLock.get(), storeUri, ctx, yield);
++    printError("LAB door: %s wants to send", req.drv->name);
++    AutoCloseFD uploadLock = openUploadLock(currentLoad, storeUri); // this was line 175
++    acquireUploadLock(uploadLock.get(), storeUri, ctx, yield); // this was line 176
++    printError("LAB door: %s may send", req.drv->name);
+ 
+     auto substitute = settings.getWorkerSettings().buildersUseSubstitutes ? Substitute : NoSubstitute;
+ 
+@@ -191,10 +195,13 @@
+ 
+     {
+         Activity act(*logger, lvlTalkative, actUnknown, fmt("copying dependencies to '%s'", storeUri));
++        for (auto & p : req.inputPaths)
++            printError("LAB copy: %s needs %s", req.drv->name, store.printStorePath(p));
+         copyToMachine(req.inputPaths);
+     }
+ 
+-    uploadLock.close();
++    uploadLock.close(); // this was line 197
++    printError("LAB door: %s is done with sending", req.drv->name);
+ 
+     auto & drv = *req.drv;
+ 
+@@ -210,7 +217,8 @@
+     // See the very large comment in `case WorkerProto::Op::BuildDerivation:` in
+     // `src/libstore/daemon.cc` that explains the trust model here.
+     if (trustedOrLegacy || type(drv).isCA()) {
+-        result = sshStore->getBuilder()->buildDerivation(req.drvPath, drv);
++        printError("LAB build: %s, send the order", drv.name);
++        result = sshStore->getBuilder()->buildDerivation(req.drvPath, drv); // this was line 213
+     } else {
+         StorePathSet closure;
+         store.computeFSClosure(StorePathSet{req.drvPath}, closure);
+@@ -224,7 +232,8 @@
+         result = std::move(res[0]);
+     }
+ 
+-    if (result.tryGetFailure()) {
++    printError("LAB build: %s came back, worked: %s, %d seconds", drv.name, result.tryGetSuccess() ? "yes" : "no", result.timings.stopTime - result.timings.startTime);
++    if (result.tryGetFailure()) { // this was line 227
+         warnFailedBuildKept(drv.platform);
+         return result;
+     }
+@@ -247,7 +256,9 @@
+                 if (localStore)
+                     localStore->locksHeld.lock()->erase(printed);
+             });
+-            copyStorePath(*sshStore, store, path, NoRepair, NoCheckSigs);
++            printError("LAB back: fetch %s", printed);
++            copyStorePath(*sshStore, store, path, NoRepair, NoCheckSigs); // this was line 250
++            printError("LAB back: %s is here", printed);
+         }
+     }
+ 
+@@ -258,6 +269,7 @@
+         store.registerDrvOutput(realisation, NoCheckSigs);
+     }
+ 
++    printError("LAB slot: %s gives back lock file number %d", drv.name, acquired.slotLock.get());
+     return result;
+ }
+ 
+diff --git a/src/libstore/ssh-store.cc b/src/libstore/ssh-store.cc
+--- a/src/libstore/ssh-store.cc
++++ b/src/libstore/ssh-store.cc
+@@ -296,6 +296,7 @@
+     command.insert(command.end(), extraRemoteProgramArgs.begin(), extraRemoteProgramArgs.end());
+ 
+     auto sshConn = master.startCommand(toOsStrings(std::move(command)));
++    printError("LAB opened: file %d, must wait for the word started: %s", sshConn->out.get(), sshConn->startedLinePending ? "yes" : "no");
+     if (!async)
+         return make_ref<Connection>(std::move(sshConn));
+ 
+diff --git a/src/libutil/include/nix/util/serialise-async.hh b/src/libutil/include/nix/util/serialise-async.hh
+--- a/src/libutil/include/nix/util/serialise-async.hh
++++ b/src/libutil/include/nix/util/serialise-async.hh
+@@ -60,7 +60,9 @@
+             /* The current activity is per-thread, so whatever else runs on the thread
+                meanwhile must not see ours, and we need it back on resumption. */
+             PushActivity noActivity(0);
+-            res = fd.async_read_some(asio::mutable_buffer(data, len), yield[ec]);
++            printError("LAB pause: file %d, thread %s", fd.native_handle(), std::this_thread::get_id());
++            res = fd.async_read_some(asio::mutable_buffer(data, len), yield[ec]); // this was line 63
++            printError("LAB go on: file %d, thread %s, %d bytes", fd.native_handle(), std::this_thread::get_id(), res);
+         } catch (boost::system::system_error & e) {
+             /* After a cancellation, `throw_if_cancelled` throws here instead of setting `ec`. */
+             _good = false;
+diff --git a/tests/functional/meson.build b/tests/functional/meson.build
+--- a/tests/functional/meson.build
++++ b/tests/functional/meson.build
+@@ -152,6 +152,7 @@
+       'impure-env.sh',
+       'impure-eval.sh',
+       'json.sh',
++      'lab.sh',
+       'lang-gc.sh',
+       'lang.sh',
+       'legacy-ssh-store.sh',
+diff --git a/tests/functional/lab.sh b/tests/functional/lab.sh
+new file mode 100755
+--- /dev/null
++++ b/tests/functional/lab.sh
+@@ -0,0 +1,18 @@
++#!/usr/bin/env bash
++# Two small builds at the same time. The other machine is a second Nix on this computer.
++source common.sh
++
++# 1. the two build recipes
++cat > "$TEST_ROOT/lab.nix" <<'NIX'
++{ configNix }:
++with import configNix;
++{
++  hello = mkDerivation { name = "hello"; buildCommand = "echo hi from hello; sleep 2; echo hello > $out"; };
++  openssl = mkDerivation { name = "openssl"; buildCommand = "echo hi from openssl; sleep 2; echo openssl > $out"; };
++}
++NIX
++
++# 2. build them. -j0: not here. --builders: on this machine, with 2 slots and speed 1
++nix-build "$TEST_ROOT/lab.nix" --argstr configNix "$config_nix" -A "${LAB_ONLY:-}" \
++  --store "file://$TEST_ROOT/cache" -j0 --no-out-link \
++  --builders "${LAB_MACHINES:-ssh-ng://localhost - - 2 1}"
