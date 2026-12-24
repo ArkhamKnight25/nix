@@ -1,0 +1,79 @@
+name: "temporary: test the review fixes"
+
+# Only for this temporary branch. Not part of any pull request.
+on:
+  push:
+    branches:
+      - test-pr-17079-fixes
+
+permissions: read-all
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  nixos:
+    strategy:
+      fail-fast: false
+      matrix:
+        test:
+          - remoteBuilds
+          - remoteBuildsSshNg
+          - remoteBuildsSshNgCluster
+          - remoteBuildsSshNgLoginLimit
+          - remoteBuildsSshNg_daemon_nix_2_3
+    name: ${{ matrix.test }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-nix-action # zizmor: ignore[self-repository]
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          dogfood: true
+          extra_nix_config: |
+            sandbox = true
+            experimental-features = nix-command flakes
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run the NixOS test
+        run: nix build -L ".#hydraJobs.tests.$TEST"
+        env:
+          TEST: ${{ matrix.test }}
+
+  worst:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [bigdata, busy, ctrlc, dies, disk, limits, locks, network, strange]
+    name: worst cases, ${{ matrix.group }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The tests live on the branch `test-ssh-login-limit`.
+      - name: Take the worst-case tests
+        run: |
+          git checkout --quiet ed2945f13 -- .github/worst-cases.sh tests/nixos/default.nix 'tests/nixos/worst-*' 'tests/functional/worst-*'
+          git status --short
+      - uses: ./.github/actions/install-nix-action # zizmor: ignore[self-repository]
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          dogfood: true
+          extra_nix_config: |
+            sandbox = true
+            experimental-features = nix-command flakes
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          df -h /
+      - name: Run the tests
+        run: .github/worst-cases.sh "$GROUP" branch
+        env:
+          GROUP: ${{ matrix.group }}

@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - master
+      - test-pr-17079-fixes
   workflow_dispatch:
     inputs:
       dogfood:
