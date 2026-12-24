@@ -5,8 +5,12 @@ on:
   push:
     branches:
       - test-pr-17079-fixes
+    paths:
+      - src/**
+      - tests/**
 
-permissions: read-all
+permissions:
+  contents: read
 
 defaults:
   run:
