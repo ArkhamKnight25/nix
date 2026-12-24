@@ -39,53 +39,36 @@ jobs:
           git checkout --quiet --detach bdf8fdff73eda444c946a46f72563dcab6b648a6
           git apply --index "$RUNNER_TEMP/lab.patch"
           git diff --cached --stat
-      - name: Run the small test four times
+      - name: Run the small test in different ways
         run: |
           run() {
             echo "=== LAB RUN $1"
-            LAB_ONLY=$2 LAB_MACHINES=$3 nix build -L --no-link --impure --expr '
+            LAB_ONLY=$2 LAB_MACHINES=$3 LAB_EDIT=$4 nix build -L --no-link --impure --expr '
               let
                 flake = builtins.getFlake ("git+file://" + toString ./.);
               in
               flake.packages.x86_64-linux.nix-functional-tests.overrideAttrs (old: {
-                LAB_ONLY = builtins.getEnv "LAB_ONLY";
-                LAB_MACHINES = builtins.getEnv "LAB_MACHINES";
+                env = (old.env or { }) // {
+                  LAB_ONLY = builtins.getEnv "LAB_ONLY";
+                  LAB_MACHINES = builtins.getEnv "LAB_MACHINES";
+                  LAB_EDIT = builtins.getEnv "LAB_EDIT";
+                };
+                preCheck = (old.preCheck or "") + "\n" + "sed -i -e \"$LAB_EDIT\" /build/source/tests/functional/lab.sh; echo \"SETTINGS only=$LAB_ONLY machines=$LAB_MACHINES edit=$LAB_EDIT\"";
                 mesonCheckFlags = (old.mesonCheckFlags or [ ]) ++ [ "--verbose" "lab" ];
-              })' 2>&1 | tee -a "$RUNNER_TEMP/lab.log"
+              })' 2>&1 | tee "$RUNNER_TEMP/lab.log" || echo "=== the test failed"
+            # A run that did not start says nothing.
+            grep -q "SETTINGS only=$2 machines=$3 edit=" "$RUNNER_TEMP/lab.log"
+            grep -q "LAB ask" "$RUNNER_TEMP/lab.log"
           }
-          run both "" "ssh-ng://localhost - - 2 1"
-          run one-slot "" "ssh-ng://localhost - - 1 1"
-          run only-hello hello "ssh-ng://localhost - - 2 1"
-          run helper "" "ssh://localhost - - 2 1"
-
-  # These two could not run on the old code before, a function was missing there.
-  before:
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [busy, disk]
-    name: ${{ matrix.group }} (before, only the shell tests)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Go back to the code before the branch
-        run: |
-          git checkout --quiet --detach 2984107c252701cd23103cdc6b8ac2b229ebe7a9
-          git checkout --quiet "$GITHUB_SHA" -- tests/nixos 'tests/functional/worst-*' tests/functional/common/functions.sh .github
-          sed -i -e 's/^busy) .*//' -e 's/^disk) .*//' .github/worst-cases.sh
-      - uses: ./.github/actions/install-nix-action # zizmor: ignore[self-repository]
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          dogfood: true
-          extra_nix_config: |
-            sandbox = true
-            experimental-features = nix-command flakes
-      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Run the tests
-        run: .github/worst-cases.sh "$GROUP" before
-        env:
-          GROUP: ${{ matrix.group }}
+          one="ssh-ng://localhost - - 1 1"
+          two="ssh-ng://localhost - - 2 1"
+          run one-slot "" "$one" ""
+          run only-hello hello "$two" ""
+          run helper "" "ssh://localhost - - 2 1" ""
+          run here-too "" "$two" "s/ -j0//"
+          run here-too-one-slot "" "$one" "s/ -j0//"
+          run long-hello "" "$one" "s/sleep 2; echo hello/sleep 12; echo hello/"
+          run hello-fails "" "$one" "s/sleep 2; echo hello/exit 1; echo hello/; s/^nix-build /nix-build --keep-going /"
+          run long-log hello "$two" "s/^nix-build /nix-build --max-build-log-size 5 /"
+          run two-machines "" "ssh-ng://localhost - - 2 1 ; ssh-ng://localhost?compress=true - - 4 3" ""
+          run broken-first "" "ssh-ng://localhost?remote-program=/no-such-program - - 1 2 ; ssh-ng://localhost - - 2 1" ""
