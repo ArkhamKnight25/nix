@@ -6,7 +6,6 @@ on:
   push:
     branches:
       - master
-      - test-ssh-login-limit # temporary
   workflow_dispatch:
     inputs:
       dogfood:

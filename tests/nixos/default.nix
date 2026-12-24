@@ -122,6 +122,41 @@ in
     builders.config = { };
   };
 
+  # Temporary: the worst cases.
+  worstBusy = runNixOSTest ./worst-busy.nix;
+
+  worstCtrlC = runNixOSTest ./worst-ctrlc.nix;
+
+  worstDies = runNixOSTest ./worst-dies.nix;
+
+  worstDies_noAlive = runNixOSTest {
+    name = "worstDies_noAlive";
+    imports = [ ./worst-dies.nix ];
+    serverAliveInterval = null;
+  };
+
+  worstDiskFull = runNixOSTest ./worst-disk-full.nix;
+
+  worstDiskDaemon = runNixOSTest ./worst-disk-daemon.nix;
+
+  worstDiskFull_before = runNixOSTest {
+    name = "worst-disk-full-before";
+    imports = [ ./worst-disk-full.nix ];
+    oldCode = true;
+  };
+
+  worstDiskDaemon_before = runNixOSTest {
+    name = "worst-disk-daemon-before";
+    imports = [ ./worst-disk-daemon.nix ];
+    oldCode = true;
+  };
+
+  worstNetworkDeadMachines = runNixOSTest ./worst-network-dead-machines.nix;
+
+  worstNetworkSharedConnection = runNixOSTest ./worst-network-shared-connection.nix;
+
+  worstNetworkSocketOption = runNixOSTest ./worst-network-socket-option.nix;
+
   # A daemon with a protocol older than 1.32 gets its inputs one path at a time.
   remoteBuildsSshNg_daemon_nix_2_3 = runNixOSTest {
     name = "remoteBuildsSshNg_daemon_nix_2_3";

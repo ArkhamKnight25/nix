@@ -1,0 +1,72 @@
+name: "temporary: worst cases"
+
+# Only for this temporary branch. Not part of any pull request.
+on:
+  push:
+    branches:
+      - test-ssh-login-limit
+    paths:
+      - src/**
+      - tests/**
+      - .github/worst-cases.sh
+      - .github/workflows/tmp-worst-cases.yml
+
+permissions: read-all
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  worst:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [bigdata, busy, ctrlc, dies, disk, limits, locks, network, strange]
+        code: [branch, before]
+        include:
+          # Without the login fix, to see that the tests notice it.
+          - { group: network, code: no-fix }
+    name: ${{ matrix.group }} (${{ matrix.code }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Take the other code, but keep the new tests
+        if: matrix.code != 'branch'
+        run: |
+          case $CODE in
+          before) commit=2984107c252701cd23103cdc6b8ac2b229ebe7a9 ;;
+          no-fix) commit=6ffa0c871f65bb3bb0747f8db884e1d5e2ca352b ;;
+          esac
+          git checkout --quiet --detach "$commit"
+          git checkout --quiet "$GITHUB_SHA" -- tests/nixos 'tests/functional/worst-*' .github
+          git status --short
+        env:
+          CODE: ${{ matrix.code }}
+      - uses: ./.github/actions/install-nix-action # zizmor: ignore[self-repository]
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          dogfood: true
+          extra_nix_config: |
+            sandbox = true
+            experimental-features = nix-command flakes
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          df -h /
+      - name: Run the tests
+        run: .github/worst-cases.sh "$GROUP" "$CODE"
+        env:
+          GROUP: ${{ matrix.group }}
+          CODE: ${{ matrix.code }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ matrix.group }}-${{ matrix.code }}
+          path: ${{ runner.temp }}/worst-*.log
+          retention-days: 30

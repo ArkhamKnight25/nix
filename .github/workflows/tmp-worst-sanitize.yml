@@ -1,0 +1,123 @@
+name: "temporary: guards of the compiler"
+
+# Only for this temporary branch. Not part of any pull request.
+on:
+  push:
+    branches:
+      - test-ssh-login-limit
+    paths:
+      - src/**
+      - tests/**
+      - ci/gha/tests/worst-sanitize/**
+      - .github/workflows/tmp-worst-sanitize.yml
+
+permissions: read-all
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  guards:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # These two find the most.
+          - { name: asan-production, guard: asan, fibers: production }
+          - { name: tsan-annotated, guard: tsan, fibers: annotated }
+          # These help to judge what the first two find.
+          - { name: asan-annotated, guard: asan, fibers: annotated }
+          - { name: tsan-production, guard: tsan, fibers: production }
+          - { name: tsan-annotated-before, guard: tsan, fibers: annotated, code: before }
+          # The other new tests, once tests/functional/meson.build lists them.
+          # - { name: asan-worst, guard: asan, fibers: production, tests: "worst-ctrlc-* worst-dies-* worst-strange-*" }
+          # - { name: tsan-worst, guard: tsan, fibers: annotated, tests: "worst-ctrlc-* worst-dies-* worst-strange-*" }
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      BEFORE: 2984107c252701cd23103cdc6b8ac2b229ebe7a9
+      CODE: ${{ matrix.code || 'branch' }}
+      GUARD: ${{ matrix.guard }}
+      FIBERS: ${{ matrix.fibers }}
+      TESTS: ${{ matrix.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: date +%s > "$RUNNER_TEMP/started"
+      - name: Go back to the code before the branch
+        if: matrix.code == 'before'
+        run: |
+          git checkout --quiet --detach "$BEFORE"
+          git checkout --quiet "$GITHUB_SHA" -- ci/gha/tests/worst-sanitize
+          git status --short
+      - uses: ./.github/actions/install-nix-action # zizmor: ignore[self-repository]
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          dogfood: true
+          extra_nix_config: |
+            sandbox = true
+            experimental-features = nix-command flakes
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # With more random bits ThreadSanitizer can stop with "unexpected memory mapping".
+      - run: sudo sysctl -w vm.mmap_rnd_bits=28
+      # Also builds Boost. If this fails, the tests can still say something.
+      - name: Check the guard itself
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          nix build -L --file ci/gha/tests/worst-sanitize/default.nix \
+            --argstr guard "$GUARD" --argstr fibers "$FIBERS" \
+            --out-link result-guardCheck guardCheck
+      - name: Build Nix with the guard
+        timeout-minutes: 40
+        run: |
+          nix build -L --max-jobs 2 --file ci/gha/tests/worst-sanitize/default.nix \
+            --argstr guard "$GUARD" --argstr fibers "$FIBERS" --no-link \
+            components.nix-cli components.nix-util-tests components.nix-store-tests
+      # These succeed even if a test failed. The report decides.
+      - name: Run the tests
+        run: |
+          build() {
+            nix build -L --file ci/gha/tests/worst-sanitize/default.nix \
+              --argstr guard "$GUARD" --argstr fibers "$FIBERS" --argstr tests "$TESTS" \
+              --out-link "result-$1" "$@" || echo "::warning::$1 could not be built"
+          }
+          build unitTests
+          # What is left of the 90 minutes, without 20 for the second run and the report.
+          minutes=$((70 - ($(date +%s) - $(cat "$RUNNER_TEMP/started")) / 60))
+          if [ "$minutes" -lt 5 ]; then minutes=5; fi
+          build functionalTests --argstr minutes "$minutes"
+      - name: Report
+        if: always()
+        run: |
+          git diff --name-status "$BEFORE" "$GITHUB_SHA" -- src > changed.txt
+          status=0
+          python3 -I ci/gha/tests/worst-sanitize/report.py \
+            --guard "$GUARD" --fibers "$FIBERS" --code "$CODE" \
+            --changed changed.txt --details details.txt \
+            result-guardCheck result-unitTests result-functionalTests > report.txt || status=$?
+          cat report.txt
+          {
+            echo '```'
+            cat report.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: The full text of the alarms
+        if: always()
+        run: cat details.txt
+      - name: Pack all logs
+        if: always()
+        run: |
+          shopt -s nullglob
+          tar -chzf logs.tar.gz changed.txt report.txt details.txt result-*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: logs.tar.gz
+          retention-days: 14

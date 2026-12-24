@@ -7,7 +7,6 @@ on:
       - test-ssh-login-limit
     paths:
       - src/**
-      - tests/**
 
 permissions: read-all
 
