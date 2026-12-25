@@ -1087,7 +1087,10 @@ static Goal::Co<void> runPausing(RemoteStore & store, std::function<void(asio::y
                 Finally release([&] { stream.release(); });
                 PushActivity noActivity(0);
                 if (toWrite.empty())
-                    stream.async_wait(stream.wait_read, yield);
+                    /* The wait may end too early. */
+                    do
+                        stream.async_wait(stream.wait_read, yield);
+                    while (!FdSource(fd).hasData());
                 else
                     asio::async_write(stream, asio::buffer(toWrite), yield);
             };
@@ -1637,7 +1640,10 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
         auto fromHookFd = dupDescriptor(worker.hook->fromHook.readSide.get());
         fromHook = fromHookFd;
         while (true) {
-            co_await fromHook.async_wait(AutoCloseStreamFD::wait_read, asio::use_awaitable);
+            /* The wait may end too early. */
+            do
+                co_await fromHook.async_wait(AutoCloseStreamFD::wait_read, asio::use_awaitable);
+            while (!FdSource(worker.hook->fromHook.readSide.get()).hasData());
             auto s = [&]() {
                 try {
                     return readLine(worker.hook->fromHook.readSide.get());
