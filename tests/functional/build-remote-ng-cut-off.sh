@@ -118,6 +118,6 @@ checkOutputs $((${#names[@]} + 2))
 noHelper
 while read -r outPath; do
     case $outPath in
-        *-cut-*) [[ $(nix store cat --store "$store" "$outPath" | wc -c) -ge 20000 ]] ;;
+        *-cut-in-* | *-cut-out-*) [[ $(nix store cat --store "$store" "$outPath" | wc -c) -ge 20000 ]] ;;
     esac
 done < "$outPaths"

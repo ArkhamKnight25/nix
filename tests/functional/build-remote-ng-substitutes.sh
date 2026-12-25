@@ -35,5 +35,6 @@ checkOutputs 1
 nix store cat --store "$store" "$(< "$outPaths")" > "$TEST_ROOT/output"
 cat "$TEST_ROOT/known" "$TEST_ROOT/unknown" | cmp - "$TEST_ROOT/output"
 noHelper
-grepQuiet "copying path '.*-unknown' " "$log"
-grepQuietInverse "copying path '.*-known' " "$log"
+# The machine's own messages arrive here too, so look at where a path goes.
+grepQuiet "copying path '.*-unknown' to 'ssh-ng://" "$log"
+grepQuietInverse "copying path '.*-known' to 'ssh-ng://" "$log"

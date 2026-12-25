@@ -41,12 +41,14 @@ NIX
 
 runClient 1 --keep-going -j1 --option build-hook "$bin/dies-once"
 [[ -d $sync/died ]]
-grepQuiet -a "hook-dies-.\.drv" "$sync/requests"
+asked=$(grep -ao "hook-dies-.\.drv" "$sync/requests")
 [[ ! -s $outPaths ]]
 
 # The one that had asked is lost, the other two were built here.
 marked 2 built-
 notMarked 3 built-
+[[ $asked =~ ^hook-dies-(.)\.drv$ ]]
+notMarked 1 "built-${BASH_REMATCH[1]}"
 for built in "$sync"/built-*; do
     nix path-info --store "$store" "$(< "$built")"
 done
