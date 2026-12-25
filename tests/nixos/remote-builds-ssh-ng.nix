@@ -10,6 +10,10 @@ let
 
   utils = pkgs.pkgsStatic.busybox;
 
+  inherit (config.builders) daemon;
+
+  builderHost = "builder" + lib.optionalString (daemon != null) "?remote-program=/etc/builder-daemon";
+
   # Trivial Nix expression to build remotely.
   expr =
     config: nr:
@@ -44,6 +48,15 @@ in
       '';
       default = { };
     };
+
+    builders.daemon = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      description = ''
+        A Nix with a protocol before 1.32, whose `nix-daemon` is to do the
+        builds instead of the builder's own.
+      '';
+      default = null;
+    };
   };
 
   config = {
@@ -58,6 +71,12 @@ in
           virtualisation.writableStore = true;
           nix.settings.sandbox = true;
           nix.settings.substituters = lib.mkForce [ ];
+          environment.etc = lib.mkIf (daemon != null) {
+            "builder-daemon".source = pkgs.writeShellScript "builder-daemon" ''
+              ${daemon}/bin/nix-daemon --version >> /root/builder-daemon-used
+              exec ${daemon}/bin/nix-daemon "$@"
+            '';
+          };
         };
 
       client =
@@ -72,7 +91,7 @@ in
           nix.distributedBuilds = true;
           nix.buildMachines = [
             {
-              hostName = "builder";
+              hostName = builderHost;
               sshUser = "root";
               sshKey = "/root/.ssh/id_ed25519";
               system = "i686-linux";
@@ -111,7 +130,11 @@ in
         builder.wait_for_unit("multi-user.target")
         builder.wait_for_unit("network-addresses-eth1.service")
 
-        client.succeed(f"ssh -o StrictHostKeyChecking=no {builder.name} 'echo hello world'")
+        # `-n` keeps ssh off the driver's stdin. The timeout and retries stop
+        # a stuck first connection from hanging the test.
+        client.wait_until_succeeds(
+            f"timeout 30 ssh -n -o StrictHostKeyChecking=no {builder.name} 'echo hello world'", timeout=180
+        )
 
         # Perform a build
         out = client.succeed("nix-build ${expr nodes.client 1} 2> build-output")
@@ -137,6 +160,20 @@ in
 
         # Check that we get phase reporting in the log file
         client.succeed("grep -q '@nix {\"action\":\"setPhase\",\"phase\":\"buildPhase\"}' log-output")
+
+        # The client builds on the machine itself, unless its protocol is too old.
+        out2 = client.succeed("nix-build ${expr nodes.client 2} -vvv 2> debug-output")
+        builder.succeed(f"test -e {out2.strip()}")
+        client.succeed("grep -q \"on 'ssh-ng://root@${builderHost}'\" debug-output")
+        client.fail("grep -q 'cannot build on' debug-output")
+      ''
+      + lib.optionalString (daemon == null) ''
+        client.fail("grep -q 'starting build hook' debug-output")
+      ''
+      + lib.optionalString (daemon != null) ''
+        client.succeed("grep -q 'starting build hook' debug-output")
+        client.succeed("grep -q \"hook reply is 'accept'\" debug-output")
+        builder.succeed("grep -qF ${lib.getVersion daemon} /root/builder-daemon-used")
       '';
   };
 }

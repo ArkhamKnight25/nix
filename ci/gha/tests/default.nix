@@ -340,6 +340,10 @@ rec {
       functional_user
       githubFlakes
       nix-docker
+      remoteBuildsSshNg
+      remoteBuildsSshNgCluster
+      remoteBuildsSshNgLoginLimit
+      remoteBuildsSshNg_daemon_nix_2_3
       tarballFlakes
       ;
   };
