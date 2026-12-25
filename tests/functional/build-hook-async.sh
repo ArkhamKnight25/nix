@@ -7,7 +7,7 @@ TODO_NixOS
 
 cat > "$TEST_ROOT/hook.sh" <<EOF
 #!/bin/sh
-printf "# decline-"
+printf "# decline-" | tee "$TEST_ROOT/asked"
 timeout 60 sh -c 'until [ -e "$TEST_ROOT/marker" ]; do sleep 1; done' && echo permanently
 EOF
 chmod +x "$TEST_ROOT/hook.sh"
@@ -22,6 +22,7 @@ nix-build --no-out-link --option build-hook "$TEST_ROOT/hook.sh" -E '
     (mkDerivation { name = "local"; preferLocalBuild = true; inherit dep; buildCommand = "touch '"$TEST_ROOT/marker"'; echo > $out"; })
   ]
 '
+[[ -e "$TEST_ROOT/asked" ]]
 
 # A machine that never answers.
 cat > "$TEST_ROOT/hangs.sh" <<EOF
@@ -43,6 +44,6 @@ timeout 60 nix-build -vvv --no-out-link --builders "ssh-ng://localhost?remote-pr
     (mkDerivation { name = "fails"; preferLocalBuild = true; buildCommand = "until set -- '"$TEST_ROOT/connecting"'.*; [ $# = 2 ]; do sleep 1; done; exit 1"; })
   ]
 ' 2> "$TEST_ROOT/log" || status=$?
-[[ $status != 0 && $status != 124 ]]
+[[ $status == 100 ]]
 grepQuiet "connecting to 'ssh-ng://localhost" "$TEST_ROOT/log"
 grepQuietInverse "starting build hook" "$TEST_ROOT/log"
