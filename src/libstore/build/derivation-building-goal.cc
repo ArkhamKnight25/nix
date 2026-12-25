@@ -1101,6 +1101,8 @@ static Goal::Co<void> runPausing(RemoteStore & store, std::function<void(asio::y
         asio::use_awaitable);
 }
 
+namespace {
+
 /**
  * Passes on the messages of a machine, and writes the build log to the
  * log file.
@@ -1154,6 +1156,8 @@ struct RemoteLogger : Logger
         ignoreExceptionInDestructor();
     }
 };
+
+} // namespace
 
 Goal::Co<std::optional<BuildError>> DerivationBuildingGoal::buildRemotely(const StorePathSet & inputPaths)
 {
