@@ -119,10 +119,10 @@ void FdSink::writeUnbuffered(std::string_view data)
     written += data.size();
     try {
         if (canPause)
-            (*waitFd)(fd, data);
+            (**waitFd)(fd, data);
         else
             writeFull(fd, data);
-    } catch (...) {
+    } catch (SystemError & e) {
         _good = false;
         throw;
     }
@@ -261,7 +261,7 @@ bool BufferedSource::hasData()
 size_t FdSource::readUnbuffered(char * data, size_t len)
 {
     if (waitFd && *waitFd)
-        (*waitFd)(fd, {});
+        (**waitFd)(fd, {});
     auto n = nix::read(fd, {reinterpret_cast<std::byte *>(data), len});
     if (n == 0) {
         _good = false;

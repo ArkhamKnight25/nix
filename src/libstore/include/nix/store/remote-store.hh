@@ -173,7 +173,7 @@ public:
      * If set, connections pause the caller instead of blocking, and
      * `ssh` doesn't ask the user anything.
      */
-    WaitFd waitFd;
+    const WaitFd * waitFd = nullptr;
 
     /**
      * Gets the messages of the remote instead of the global logger, if not null.

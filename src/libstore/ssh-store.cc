@@ -40,7 +40,7 @@ StoreReference SSHStoreConfig::getReference() const
     };
 }
 
-struct alignas(16) /* Work around ASAN failures on i686-linux. 16 because of `std::function` in libc++. */
+struct alignas(8) /* Work around ASAN failures on i686-linux. */
     SSHStore : virtual RemoteStore
 {
 private:
@@ -59,7 +59,6 @@ public:
               // Use SSH master only if using more than 1 connection.
               connections->capacity() > 1))
     {
-        master.waitFd = &waitFd;
     }
 
     // FIXME extend daemon protocol, move implementation to RemoteStore
@@ -232,7 +231,7 @@ ref<RemoteStore::Connection> SSHStore::openConnection()
         command.push_back(config->remoteStore.get());
     }
     command.insert(command.end(), extraRemoteProgramArgs.begin(), extraRemoteProgramArgs.end());
-    conn->sshConn = master.startCommand(toOsStrings(std::move(command)));
+    conn->sshConn = master.startCommand(toOsStrings(std::move(command)), {}, waitFd);
     conn->to = FdSink(conn->sshConn->in.get());
     conn->from = FdSource(conn->sshConn->out.get());
     return conn;

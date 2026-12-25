@@ -52,12 +52,6 @@ private:
 
 public:
 
-    /**
-     * If set, `startCommand()` pauses the caller until the connection is
-     * established, without a terminal for `ssh`.
-     */
-    const WaitFd * waitFd = nullptr;
-
     SSHMaster(
         const ParsedURL::Authority & authority,
         std::optional<std::filesystem::path> keyFile,
@@ -90,8 +84,12 @@ public:
      * @param extraSshArgs Extra arguments to pass to SSH (not the command to
      * execute). Will not be used when "fake SSHing" to the local
      * machine.
+     *
+     * @param waitFd If set, used to wait until the connection is
+     * established, without a terminal for `ssh`.
      */
-    std::unique_ptr<Connection> startCommand(OsStrings && command, OsStrings && extraSshArgs = {});
+    std::unique_ptr<Connection>
+    startCommand(OsStrings && command, OsStrings && extraSshArgs = {}, const WaitFd * waitFd = nullptr);
 };
 
 } // namespace nix

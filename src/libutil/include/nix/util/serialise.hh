@@ -210,7 +210,7 @@ public:
      * efficiency.
      */
     bool isRegularFile:1 = false;
-    const WaitFd * waitFd = nullptr;
+    const WaitFd * const * waitFd = nullptr;
 
     FdSink()
         : fd(INVALID_DESCRIPTOR)
@@ -259,7 +259,7 @@ public:
     size_t read = 0;
     BackedStringView endOfFileError{"unexpected end-of-file"};
     bool isSeekable = true;
-    const WaitFd * waitFd = nullptr;
+    const WaitFd * const * waitFd = nullptr;
 
     FdSource()
         : fd(INVALID_DESCRIPTOR)

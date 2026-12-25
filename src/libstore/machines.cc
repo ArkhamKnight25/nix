@@ -65,11 +65,11 @@ StoreReference Machine::completeStoreReference() const
     auto * generic = std::get_if<StoreReference::Specified>(&storeUri.variant);
 
     if (generic && generic->scheme == "ssh") {
-        storeUri.params["max-connections"] = "1";
         storeUri.params["log-fd"] = "4";
     }
 
     if (generic && (generic->scheme == "ssh" || generic->scheme == "ssh-ng")) {
+        storeUri.params["max-connections"] = "1";
         if (sshKey)
             storeUri.params["ssh-key"] = sshKey->string();
         if (sshPublicHostKey != "")
