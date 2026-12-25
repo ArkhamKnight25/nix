@@ -120,15 +120,18 @@ private:
     /**
      * Is the build hook willing to perform the build?
      *
-     * @param canBuildLocally Whether we could start a local build right
-     * now, which the hook uses to decide whether to postpone.
+     * @param localPossible Whether this machine can do the build at all.
+     *
+     * @param haveSlot Whether we could start a local build right now, which
+     * the hook uses to decide whether to postpone.
      *
      * @param hookSlot Our turn to ask, given back on return, or while
      * logging in to a machine.
      */
     Co<HookReply> tryBuildHook(
         const DerivationOptions<StorePath> & drvOptions,
-        fun<bool()> canBuildLocally,
+        bool localPossible,
+        fun<bool()> haveSlot,
         std::optional<AsyncSemaphore::Handle> hookSlot);
 
     BuildError logLimitExceeded();

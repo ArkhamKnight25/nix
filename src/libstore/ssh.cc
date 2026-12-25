@@ -159,7 +159,8 @@ static OsStringMap createSSHEnv()
     return env;
 }
 
-std::unique_ptr<SSHMaster::Connection> SSHMaster::startCommand(OsStrings && command, OsStrings && extraSshArgs)
+std::unique_ptr<SSHMaster::Connection>
+SSHMaster::startCommand(OsStrings && command, OsStrings && extraSshArgs, const WaitFd * waitFd)
 {
     std::filesystem::path socketPath = startMaster();
 
@@ -169,9 +170,8 @@ std::unique_ptr<SSHMaster::Connection> SSHMaster::startCommand(OsStrings && comm
 
     auto conn = std::make_unique<Connection>();
 
-    bool canPause = waitFd && *waitFd;
     std::unique_ptr<Logger::Suspension> loggerSuspension;
-    if (!fakeSSH && !useMaster && !canPause) {
+    if (!fakeSSH && !useMaster && !waitFd) {
         loggerSuspension = std::make_unique<Logger::Suspension>(logger->suspend());
     }
 
@@ -204,7 +204,7 @@ std::unique_ptr<SSHMaster::Connection> SSHMaster::startCommand(OsStrings && comm
         fdr.push_back({.from = logFD, .to = FdRedirection::stdError});
 
     auto env = createSSHEnv();
-    if (canPause) {
+    if (waitFd) {
         /* Ensure we don't get any SSH passphrase or host key popups. */
         env.erase(OS_STR("DISPLAY"));
         env.erase(OS_STR("SSH_ASKPASS"));
@@ -217,12 +217,12 @@ std::unique_ptr<SSHMaster::Connection> SSHMaster::startCommand(OsStrings && comm
             .args = std::move(args),
             .environment = std::move(env),
             .dieWithParent = false,
-            .setSid = canPause,
+            .setSid = waitFd != nullptr,
         },
         fdr);
 #ifndef _WIN32
     /* Also kill what `ssh` started, e.g. for `ProxyJump`. */
-    conn->sshPid.setSeparatePG(canPause);
+    conn->sshPid.setSeparatePG(waitFd);
 #endif
 
     in.readSide.close();
@@ -233,7 +233,7 @@ std::unique_ptr<SSHMaster::Connection> SSHMaster::startCommand(OsStrings && comm
     if (!fakeSSH && !useMaster && !isMasterRunning()) {
         std::string reply;
         try {
-            if (canPause)
+            if (waitFd)
                 (*waitFd)(out.readSide.get(), {});
             reply = readLine(out.readSide.get());
         } catch (EndOfFile & e) {
