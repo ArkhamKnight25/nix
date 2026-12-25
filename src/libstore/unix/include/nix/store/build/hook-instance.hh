@@ -44,6 +44,11 @@ struct HookInstance
 
     std::map<ActivityId, Activity> activities;
 
+    /**
+     * Whether a goal is talking to this hook, or was cancelled doing so.
+     */
+    bool inUse = false;
+
     HookInstance(const Strings & buildHook, std::chrono::milliseconds timeout);
 
     ~HookInstance();

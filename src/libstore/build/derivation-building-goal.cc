@@ -620,7 +620,9 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
             addFinalizer([slot = std::move(buildSlot)]() mutable { slot.reset(); });
     });
 
-    auto acquireResources = [&](PathLocks & outputLocks) -> Goal::Co<bool> {
+    std::optional<AsyncSemaphore::Handle> hookSlot;
+
+    auto acquireResources = [&](PathLocks & outputLocks, bool forHook = false) -> Goal::Co<bool> {
         trace("trying to build");
 
         /**
@@ -653,6 +655,11 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
             }
         }
 
+        /* Taken before the output locks, so that nobody waits for those
+           while we wait for our turn. */
+        if (forHook)
+            hookSlot = co_await worker.hookSemaphore.asyncAcquire();
+
         if (!outputLocks.lockPaths(lockFiles, "", false)) {
             Activity act(
                 *logger,
@@ -664,7 +671,10 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
             /* Wait then try locking again, repeat until success (returned
                boolean is true). */
             do {
+                hookSlot.reset();
                 co_await waitForAWhile();
+                if (forHook)
+                    hookSlot = co_await worker.hookSemaphore.asyncAcquire();
             } while (!outputLocks.lockPaths(lockFiles, "", false));
         }
 
@@ -702,13 +712,14 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
     auto tryHookLoop = [&]() -> Goal::Co<std::optional<Result>> {
         {
             PathLocks outputLocks;
-            if (co_await acquireResources(outputLocks))
+            if (co_await acquireResources(outputLocks, true))
                 co_return Result{BuildResult::Success{
                     .status = BuildResult::Success::AlreadyValid,
                     .builtOutputs = checkPathValidity(initialOutputs).second,
                 }};
 
-            switch (tryBuildHook(drvOptions, buildSlot || worker.buildSemaphore.canAcquireNow())) {
+            switch (co_await tryBuildHook(
+                drvOptions, buildSlot || worker.buildSemaphore.canAcquireNow(), std::move(*hookSlot))) {
             case rpAccept:
                 /* Yes, it has started doing so.  Wait until we get
                    EOF from the hook. The local build slot, if any, is
@@ -738,11 +749,12 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
 
             while (true) {
                 co_await waitForAWhile();
-                valid = co_await acquireResources(outputLocks);
+                valid = co_await acquireResources(outputLocks, true);
                 if (valid)
                     break;
 
-                switch (tryBuildHook(drvOptions, buildSlot || worker.buildSemaphore.canAcquireNow())) {
+                switch (co_await tryBuildHook(
+                    drvOptions, buildSlot || worker.buildSemaphore.canAcquireNow(), std::move(*hookSlot))) {
                 case rpAccept:
                     /* Yes, it has started doing so.  Wait until we get
                        EOF from the hook. The local build slot, if any, is
@@ -1365,21 +1377,23 @@ BuildError DerivationBuildingGoal::fixupBuilderFailureErrorMessage(BuilderFailur
     return BuildError{e.status, msg};
 }
 
-HookReply DerivationBuildingGoal::tryBuildHook(const DerivationOptions<StorePath> & drvOptions, bool canBuildLocally)
+Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
+    const DerivationOptions<StorePath> & drvOptions, bool canBuildLocally, AsyncSemaphore::Handle hookSlot)
 {
 #ifdef _WIN32 // TODO enable build hook on Windows
-    return rpDecline;
+    co_return rpDecline;
 #else
     /* This should use `worker.evalStore`, but per #13179 the build hook
        doesn't work with eval store anyways. */
     if (worker.settings.buildHook.get().empty() || !worker.tryBuildHook || !worker.store.isValidPath(drvPath))
-        return rpDecline;
+        co_return rpDecline;
 
-    if (!worker.hook)
+    if (!worker.hook || worker.hook->inUse)
         worker.hook = std::make_unique<HookInstance>(
             worker.settings.buildHook, std::chrono::milliseconds(worker.settings.buildHookKillTimeout));
 
     try {
+        worker.hook->inUse = true;
 
         /* Send the request to the hook. */
         worker.hook->sink << "try" << (canBuildLocally ? 1 : 0) << drv->platform << worker.store.printStorePath(drvPath)
@@ -1389,7 +1403,11 @@ HookReply DerivationBuildingGoal::tryBuildHook(const DerivationOptions<StorePath
         /* Read the first line of input, which should be a word indicating
            whether the hook wishes to perform the build. */
         std::string reply;
+        AutoCloseStreamFD fromHook(co_await asio::this_coro::executor);
+        auto fromHookFd = dupDescriptor(worker.hook->fromHook.readSide.get());
+        fromHook = fromHookFd;
         while (true) {
+            co_await fromHook.async_wait(AutoCloseStreamFD::wait_read, asio::use_awaitable);
             auto s = [&]() {
                 try {
                     return readLine(worker.hook->fromHook.readSide.get());
@@ -1411,14 +1429,16 @@ HookReply DerivationBuildingGoal::tryBuildHook(const DerivationOptions<StorePath
 
         debug("hook reply is '%1%'", reply);
 
+        worker.hook->inUse = reply == "accept";
+
         if (reply == "decline")
-            return rpDecline;
+            co_return rpDecline;
         else if (reply == "decline-permanently") {
             worker.tryBuildHook = false;
             worker.hook = 0;
-            return rpDecline;
+            co_return rpDecline;
         } else if (reply == "postpone")
-            return rpPostpone;
+            co_return rpPostpone;
         else if (reply != "accept")
             throw Error("bad hook reply '%s'", reply);
 
@@ -1426,12 +1446,12 @@ HookReply DerivationBuildingGoal::tryBuildHook(const DerivationOptions<StorePath
         if (e.is(std::errc::broken_pipe)) {
             printError("build hook died unexpectedly: %s", chomp(drainFD(worker.hook->fromHook.readSide.get())));
             worker.hook = 0;
-            return rpDecline;
+            co_return rpDecline;
         } else
             throw;
     }
 
-    return rpAccept;
+    co_return rpAccept;
 #endif
 }
 

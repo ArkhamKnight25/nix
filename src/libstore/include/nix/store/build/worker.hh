@@ -251,6 +251,11 @@ public:
      */
     AsyncSemaphore substitutionSemaphore;
 
+    /**
+     * Only one goal at a time asks the build hook.
+     */
+    AsyncSemaphore hookSemaphore{ex, 1};
+
     const Activity act;
     const Activity actDerivations;
     const Activity actSubstitutions;
