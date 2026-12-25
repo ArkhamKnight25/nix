@@ -16,14 +16,14 @@ exec nix-daemon "$@"
 SH
 makeMachine upload "system-features = upload" <<'SH'
 if [ -e "$sync/release" ]; then exec nix-daemon "$@"; fi
-{ head -c 300000; touch "$sync/at-upload"; waitFor release; } | nix-daemon "$@"
+{ dd bs=1 count=300000 2> /dev/null; touch "$sync/at-upload"; waitFor release; } | nix-daemon "$@"
 SH
 makeMachine build "system-features = build" <<'SH'
 exec nix-daemon "$@"
 SH
 makeMachine download "system-features = download" <<'SH'
 if [ -e "$sync/release" ]; then exec nix-daemon "$@"; fi
-nix-daemon "$@" | { head -c 300000; touch "$sync/at-download"; waitFor release; }
+nix-daemon "$@" | { dd bs=1 count=300000 2> /dev/null; touch "$sync/at-download"; waitFor release; }
 SH
 makeMachine helper "system-features = helper" <<'SH'
 exec nix-store "$@"
@@ -73,7 +73,8 @@ for feature in login build download; do
 done
 machines+=" ; ssh-ng://localhost?remote-program=upload - - 2 1 upload upload"
 
-startClient --builders "$machines"
+# `nix-build` looks for lists only where it is told to.
+startClient -A victims -A fails --builders "$machines"
 for feature in login upload build download helper; do
     waitUntil marked 1 "at-$feature"
 done

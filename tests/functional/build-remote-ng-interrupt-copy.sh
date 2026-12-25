@@ -7,13 +7,14 @@ source common.sh
 source build-remote-ng-common.sh
 
 # They stop after some of the 4 MB, until the test lets them go on.
+# `dd` passes on every byte at once, while `head` would keep the greeting.
 makeMachine stops-upload "system-features = upload" <<'SH'
 if [ -e "$sync/release" ]; then exec nix-daemon "$@"; fi
-{ head -c 300000; touch "$sync/uploading"; waitFor release; } | nix-daemon "$@"
+{ dd bs=1 count=300000 2> /dev/null; touch "$sync/uploading"; waitFor release; } | nix-daemon "$@"
 SH
 makeMachine stops-download "system-features = download" <<'SH'
 if [ -e "$sync/release" ]; then exec nix-daemon "$@"; fi
-nix-daemon "$@" | { head -c 300000; touch "$sync/downloading"; waitFor release; }
+nix-daemon "$@" | { dd bs=1 count=300000 2> /dev/null; touch "$sync/downloading"; waitFor release; }
 SH
 
 head -c 4000000 /dev/urandom > "$TEST_ROOT/big"

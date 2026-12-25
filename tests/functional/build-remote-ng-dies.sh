@@ -8,9 +8,10 @@ source common.sh
 source build-remote-ng-common.sh
 
 # Each of them dies only the first time, after some of the 4 MB have been sent.
+# `dd` passes on every byte at once, while `head` would keep the greeting.
 makeMachine dies-upload "system-features = upload" <<'SH'
 if mkdir "$sync/upload-died" 2> /dev/null; then
-    head -c 300000 | nix-daemon "$@"
+    dd bs=1 count=300000 2> /dev/null | nix-daemon "$@"
     exit
 fi
 exec nix-daemon "$@"
@@ -22,7 +23,7 @@ exec nix-daemon "$@"
 SH
 makeMachine dies-download "system-features = download" <<'SH'
 if mkdir "$sync/download-died" 2> /dev/null; then
-    nix-daemon "$@" | head -c 300000
+    nix-daemon "$@" | dd bs=1 count=300000 2> /dev/null
     exit
 fi
 exec nix-daemon "$@"

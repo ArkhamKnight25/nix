@@ -52,7 +52,7 @@ mkDerivation {
 }
 NIX
 
-runClient 0 --argstr salt one --builders "ssh-ng://localhost - - 1 1"
+runClient 0 --argstr salt one --builders "ssh-ng://localhost - - 1 1 ca-derivations"
 checkOutputs 1
 [[ $(nix store cat --store "$store" "$(< "$outPaths")") == $'lib\nsecond\nthird' ]]
 [[ $(grep -c "building '.*' on 'ssh-ng://localhost'" "$log") -eq 3 ]]
@@ -60,7 +60,7 @@ noHelper
 [[ $(wc -l < "$sync/first-ran") -eq 1 ]]
 [[ $(wc -l < "$sync/second-ran") -eq 1 ]]
 
-runClient 0 --argstr salt two --builders "ssh-ng://localhost - - 1 1"
+runClient 0 --argstr salt two --builders "ssh-ng://localhost - - 1 1 ca-derivations"
 checkOutputs 1
 [[ $(wc -l < "$sync/first-ran") -eq 2 ]]
 [[ $(wc -l < "$sync/second-ran") -eq 1 ]]
