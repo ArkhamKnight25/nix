@@ -1407,18 +1407,14 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
         auto fromHookFd = dupDescriptor(worker.hook->fromHook.readSide.get());
         fromHook = fromHookFd;
         while (true) {
-            /* The wait may end too early. */
-            do
-                co_await fromHook.async_wait(AutoCloseStreamFD::wait_read, asio::use_awaitable);
-            while (!FdSource(worker.hook->fromHook.readSide.get()).hasData());
-            auto s = [&]() {
-                try {
-                    return readLine(worker.hook->fromHook.readSide.get());
-                } catch (Error & e) {
-                    e.addTrace({}, "while reading the response from the build hook");
-                    throw;
-                }
-            }();
+            std::string s;
+            while (!s.ends_with('\n')) {
+                char c;
+                if (!co_await readChild(fromHook, asio::buffer(&c, 1)))
+                    throw EndOfFile("unexpected end-of-file while reading the response from the build hook");
+                s += c;
+            }
+            s.pop_back();
             if (handleJSONLogMessage(s, worker.act, worker.hook->activities, "the build hook", true))
                 ;
             else if (s.substr(0, 2) == "# ") {
