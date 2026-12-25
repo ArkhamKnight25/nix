@@ -6,6 +6,8 @@
 
 namespace nix {
 
+class Logger;
+
 struct WorkerProto::BasicConnection
 {
     /**
@@ -58,6 +60,8 @@ struct WorkerProto::BasicConnection
 
 struct WorkerProto::BasicClientConnection : WorkerProto::BasicConnection
 {
+    Logger ** messageLogger = nullptr;
+
     /**
      * Flush to direction
      */

@@ -8,6 +8,7 @@
 #include "nix/store/derived-path-map.hh"
 #include "nix/store/build/goal.hh"
 #include "nix/store/build-result.hh"
+#include "nix/store/machines.hh"
 #include "nix/store/realisation.hh"
 #include "nix/util/async.hh"
 
@@ -255,6 +256,11 @@ public:
      * Only one goal at a time asks the build hook.
      */
     AsyncSemaphore hookSemaphore{ex, 1};
+
+    /**
+     * The machines to choose from, until the next remote build.
+     */
+    std::shared_ptr<Machines> remoteMachines;
 
     const Activity act;
     const Activity actDerivations;

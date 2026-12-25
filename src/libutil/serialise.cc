@@ -110,10 +110,19 @@ FdSink::~FdSink()
 
 void FdSink::writeUnbuffered(std::string_view data)
 {
+    bool canPause = waitFd && *waitFd;
+    if (canPause && std::uncaught_exceptions()) {
+        /* Pausing during unwinding is not safe with libc++. */
+        _good = false;
+        return;
+    }
     written += data.size();
     try {
-        writeFull(fd, data);
-    } catch (SystemError & e) {
+        if (canPause)
+            (*waitFd)(fd, data);
+        else
+            writeFull(fd, data);
+    } catch (...) {
         _good = false;
         throw;
     }
@@ -251,6 +260,8 @@ bool BufferedSource::hasData()
 
 size_t FdSource::readUnbuffered(char * data, size_t len)
 {
+    if (waitFd && *waitFd)
+        (*waitFd)(fd, {});
     auto n = nix::read(fd, {reinterpret_cast<std::byte *>(data), len});
     if (n == 0) {
         _good = false;

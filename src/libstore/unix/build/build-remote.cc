@@ -12,8 +12,7 @@
 #endif
 
 #include "nix/store/machines.hh"
-#include "nix/main/shared.hh"
-#include "nix/main/plugin.hh"
+#include "nix/store/build/hook-instance.hh"
 #include "nix/store/pathlocks.hh"
 #include "nix/store/globals.hh"
 #include "nix/util/serialise.hh"
@@ -26,7 +25,6 @@
 #include "nix/store/derivation/full-inputs.hh"
 #include "nix/store/local-store.hh"
 #include "nix/store/build.hh"
-#include "nix/cmd/legacy.hh"
 #include "nix/util/experimental-features.hh"
 #include "nix/store/globals.hh"
 #include "nix/util/system-error.hh"
@@ -42,9 +40,7 @@ std::string escapeUri(std::string uri)
     return uri;
 }
 
-static std::filesystem::path currentLoad;
-
-static AutoCloseFD openSlotLock(const Machine & m, uint64_t slot)
+static AutoCloseFD openSlotLock(const std::filesystem::path & currentLoad, const Machine & m, uint64_t slot)
 {
     return openLockFile(currentLoad / fmt("%s-%d", escapeUri(m.storeUri.render()), slot), true);
 }
@@ -57,7 +53,83 @@ static bool allSupportedLocally(Store & store, const StringSet & requiredFeature
     return true;
 }
 
-static int main_build_remote(int argc, char ** argv)
+bool selectRemoteMachine(
+    Store & store,
+    Machines & machines,
+    const std::string & neededSystem,
+    const StringSet & requiredFeatures,
+    Machine *& bestMachine,
+    AutoCloseFD & bestSlotLock)
+{
+    /* It would be more appropriate to use $XDG_RUNTIME_DIR, since
+       that gets cleared on reboot, but it wouldn't work on macOS. */
+    auto currentLoad = store.config.getStateDir() / "current-load";
+
+    /* Error ignored here, will be caught later */
+    mkdir(currentLoad.c_str(), 0777);
+
+    AutoCloseFD lock = openLockFile(currentLoad / "main-lock", true);
+    lockFile(lock.get(), ltWrite, true);
+
+    bool rightType = false;
+
+    uint64_t bestLoad = 0;
+    for (auto & m : machines) {
+        debug("considering building on remote machine '%s'", m.storeUri.render());
+
+        if (m.enabled && m.systemSupported(neededSystem) && m.allSupported(requiredFeatures)
+            && m.mandatoryMet(requiredFeatures)) {
+            rightType = true;
+            AutoCloseFD free;
+            uint64_t load = 0;
+            for (uint64_t slot = 0; slot < m.maxJobs; ++slot) {
+                auto slotLock = openSlotLock(currentLoad, m, slot);
+                if (lockFile(slotLock.get(), ltWrite, false)) {
+                    if (!free) {
+                        free = std::move(slotLock);
+                    }
+                } else {
+                    ++load;
+                }
+            }
+            if (!free) {
+                continue;
+            }
+            bool best = false;
+            if (!bestSlotLock) {
+                best = true;
+            } else if (load / m.speedFactor < bestLoad / bestMachine->speedFactor) {
+                best = true;
+            } else if (load / m.speedFactor == bestLoad / bestMachine->speedFactor) {
+                if (m.speedFactor > bestMachine->speedFactor) {
+                    best = true;
+                } else if (m.speedFactor == bestMachine->speedFactor) {
+                    if (load < bestLoad) {
+                        best = true;
+                    }
+                }
+            }
+            if (best) {
+                bestLoad = load;
+                bestSlotLock = std::move(free);
+                bestMachine = &m;
+            }
+        }
+    }
+
+    if (!bestSlotLock)
+        return rightType;
+
+#ifdef __APPLE__
+    futimes(bestSlotLock.get(), NULL);
+#else
+    futimens(bestSlotLock.get(), NULL);
+#endif
+
+    return true;
+}
+
+int main_build_remote(int argc, char ** argv, void (*initPlugins)())
 {
     {
         /* Upon exiting, Nix will attempt to terminate this process with
@@ -110,13 +182,6 @@ static int main_build_remote(int argc, char ** argv)
 
         auto store = openStore();
 
-        /* It would be more appropriate to use $XDG_RUNTIME_DIR, since
-           that gets cleared on reboot, but it wouldn't work on macOS. */
-        if (auto localStore = store.dynamic_pointer_cast<LocalFSStore>())
-            currentLoad = localStore->config.stateDir.get() / "current-load";
-        else
-            currentLoad = settings.nixStateDir / "current-load";
-
         std::shared_ptr<Store> sshStore;
         AutoCloseFD bestSlotLock;
 
@@ -155,60 +220,12 @@ static int main_build_remote(int argc, char ** argv)
             /* It's possible to build this locally right now: */
             bool canBuildLocally = amWilling && couldBuildLocally;
 
-            /* Error ignored here, will be caught later */
-            mkdir(currentLoad.c_str(), 0777);
-
             while (true) {
                 bestSlotLock = -1;
-                AutoCloseFD lock = openLockFile(currentLoad / "main-lock", true);
-                lockFile(lock.get(), ltWrite, true);
-
-                bool rightType = false;
 
                 Machine * bestMachine = nullptr;
-                uint64_t bestLoad = 0;
-                for (auto & m : machines) {
-                    debug("considering building on remote machine '%s'", m.storeUri.render());
-
-                    if (m.enabled && m.systemSupported(neededSystem) && m.allSupported(requiredFeatures)
-                        && m.mandatoryMet(requiredFeatures)) {
-                        rightType = true;
-                        AutoCloseFD free;
-                        uint64_t load = 0;
-                        for (uint64_t slot = 0; slot < m.maxJobs; ++slot) {
-                            auto slotLock = openSlotLock(m, slot);
-                            if (lockFile(slotLock.get(), ltWrite, false)) {
-                                if (!free) {
-                                    free = std::move(slotLock);
-                                }
-                            } else {
-                                ++load;
-                            }
-                        }
-                        if (!free) {
-                            continue;
-                        }
-                        bool best = false;
-                        if (!bestSlotLock) {
-                            best = true;
-                        } else if (load / m.speedFactor < bestLoad / bestMachine->speedFactor) {
-                            best = true;
-                        } else if (load / m.speedFactor == bestLoad / bestMachine->speedFactor) {
-                            if (m.speedFactor > bestMachine->speedFactor) {
-                                best = true;
-                            } else if (m.speedFactor == bestMachine->speedFactor) {
-                                if (load < bestLoad) {
-                                    best = true;
-                                }
-                            }
-                        }
-                        if (best) {
-                            bestLoad = load;
-                            bestSlotLock = std::move(free);
-                            bestMachine = &m;
-                        }
-                    }
-                }
+                bool rightType =
+                    selectRemoteMachine(*store, machines, neededSystem, requiredFeatures, bestMachine, bestSlotLock);
 
                 if (!bestSlotLock) {
                     if (rightType && !canBuildLocally)
@@ -247,14 +264,6 @@ static int main_build_remote(int argc, char ** argv)
                     break;
                 }
 
-#ifdef __APPLE__
-                futimes(bestSlotLock.get(), NULL);
-#else
-                futimens(bestSlotLock.get(), NULL);
-#endif
-
-                lock = -1;
-
                 try {
                     storeUri = bestMachine->storeUri.render();
 
@@ -291,6 +300,32 @@ static int main_build_remote(int argc, char ** argv)
 
         auto wantedOutputs = readStrings<StringSet>(source);
 
+        buildOnRemoteMachine(
+            store, ref<Store>(sshStore), storeUri, drvPath, inputs, wantedOutputs, [](Descriptor uploadLock) {
+                auto old = signal(SIGALRM, handleAlarm);
+                alarm(15 * 60);
+                bool locked = lockFile(uploadLock, ltWrite, true);
+                alarm(0);
+                signal(SIGALRM, old);
+                return locked;
+            });
+
+        return 0;
+    }
+}
+
+void buildOnRemoteMachine(
+    ref<Store> store,
+    ref<Store> sshStore,
+    const std::string & storeUri,
+    const std::optional<StorePath> & drvPath,
+    const StorePathSet & inputs,
+    const StringSet & wantedOutputs,
+    fun<bool(Descriptor)> waitForUploadLock)
+{
+    {
+        auto currentLoad = store->config.getStateDir() / "current-load";
+
         AutoCloseFD uploadLock;
         {
             auto setUpdateLock = [&](auto && fileName) {
@@ -310,12 +345,8 @@ static int main_build_remote(int argc, char ** argv)
         {
             Activity act(*logger, lvlTalkative, actUnknown, fmt("waiting for the upload lock to '%s'", storeUri));
 
-            auto old = signal(SIGALRM, handleAlarm);
-            alarm(15 * 60);
-            if (!lockFile(uploadLock.get(), ltWrite, true))
+            if (!waitForUploadLock(uploadLock.get()))
                 printError("somebody is hogging the upload lock for '%s', continuing...", storeUri);
-            alarm(0);
-            signal(SIGALRM, old);
         }
 
         auto substitute = settings.getWorkerSettings().buildersUseSubstitutes ? Substitute : NoSubstitute;
@@ -396,7 +427,8 @@ static int main_build_remote(int argc, char ** argv)
                 .outputs = OutputsSpec::All{},
             }});
             // One path to build should produce exactly one build result
-            assert(res.size() == 1);
+            if (res.size() != 1)
+                throw Error("got %d build results from '%s' instead of one", res.size(), storeUri);
             optResult = std::move(res[0]);
         }
 
@@ -412,7 +444,8 @@ static int main_build_remote(int argc, char ** argv)
                     if (auto * successP = result.tryGetSuccess()) {
                         auto & success = *successP;
                         auto i = success.builtOutputs.find(outputName);
-                        assert(i != success.builtOutputs.end());
+                        if (i == success.builtOutputs.end())
+                            throw Error("'%s' did not return output '%s'", storeUri, outputName);
                         auto & newRealisation = i->second;
                         missingRealisations.insert({newRealisation, thisOutputId});
                         missingPaths.insert(newRealisation.outPath);
@@ -430,10 +463,13 @@ static int main_build_remote(int argc, char ** argv)
 
         if (!missingPaths.empty()) {
             Activity act(*logger, lvlTalkative, actUnknown, fmt("copying outputs from '%s'", storeUri));
-            if (auto localStore = store.dynamic_pointer_cast<LocalStore>())
-                for (auto & path : missingPaths)
-                    localStore->locksHeld.insert(store->printStorePath(path)); /* FIXME: ugly */
-            copyPaths(*sshStore, *store, missingPaths, NoRepair, NoCheckSigs, NoSubstitute);
+            /* One by one, since `copyPaths` uses other threads for more,
+               for which `locksHeld` is not set. */
+            for (auto & path : sshStore->topoSortPaths(missingPaths) | std::views::reverse) {
+                LocalStore::locksHeld.insert(store->printStorePath(path)); /* FIXME: ugly */
+                Finally release([&] { LocalStore::locksHeld.erase(store->printStorePath(path)); });
+                copyPaths(*sshStore, *store, StorePathSet{path}, NoRepair, NoCheckSigs, NoSubstitute);
+            }
         }
         // XXX: Should be done as part of `copyPaths`
         for (auto & realisation : missingRealisations) {
@@ -442,11 +478,7 @@ static int main_build_remote(int argc, char ** argv)
             experimentalFeatureSettings.require(Xp::CaDerivations);
             store->registerDrvOutput(realisation, NoCheckSigs);
         }
-
-        return 0;
     }
 }
-
-static RegisterLegacyCommand r_build_remote("build-remote", main_build_remote);
 
 } // namespace nix

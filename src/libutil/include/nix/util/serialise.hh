@@ -188,6 +188,12 @@ public:
 };
 
 /**
+ * Waits until a file descriptor can be read, or writes @p toWrite to it if
+ * that is not empty, pausing the caller meanwhile.
+ */
+using WaitFd = std::function<void(Descriptor fd, std::string_view toWrite)>;
+
+/**
  * A sink that writes data to a file descriptor.
  */
 struct FdSink : BufferedSink
@@ -204,6 +210,7 @@ public:
      * efficiency.
      */
     bool isRegularFile:1 = false;
+    const WaitFd * waitFd = nullptr;
 
     FdSink()
         : fd(INVALID_DESCRIPTOR)
@@ -252,6 +259,7 @@ public:
     size_t read = 0;
     BackedStringView endOfFileError{"unexpected end-of-file"};
     bool isSeekable = true;
+    const WaitFd * waitFd = nullptr;
 
     FdSource()
         : fd(INVALID_DESCRIPTOR)

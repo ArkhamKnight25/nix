@@ -16,6 +16,7 @@ namespace nix {
 
 class Pipe;
 class Pid;
+class Logger;
 struct FdSink;
 struct FdSource;
 template<typename T>
@@ -167,6 +168,17 @@ public:
      * disconnects during a long-running operation.
      */
     void shutdownConnections();
+
+    /**
+     * If set, connections pause the caller instead of blocking, and
+     * `ssh` doesn't ask the user anything.
+     */
+    WaitFd waitFd;
+
+    /**
+     * Gets the messages of the remote instead of the global logger, if not null.
+     */
+    Logger * messageLogger = nullptr;
 
     struct Connection;
 

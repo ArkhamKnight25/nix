@@ -198,9 +198,6 @@ nix_sources += [
 # The rest of the subdirectories aren't separate components,
 # just source files in another directory, so we process them here.
 
-build_remote_sources = files(
-  'build-remote/build-remote.cc',
-)
 nix_build_sources = files(
   'nix-build/nix-build.cc',
 )
@@ -243,7 +240,6 @@ sources = [
 
 if host_machine.system() != 'windows'
   sources += [
-    build_remote_sources,
     nix_channel_sources,
   ]
 endif

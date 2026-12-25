@@ -6,6 +6,9 @@
 #ifndef _WIN32 // TODO enable build hook on Windows
 #  include "nix/store/build/hook-instance.hh"
 #  include "nix/store/build/derivation-builder.hh"
+#  include <boost/asio/spawn.hpp>
+#  include <boost/asio/write.hpp>
+#  include <boost/context/protected_fixedsize_stack.hpp>
 #endif
 #include "nix/util/async/timeout.hh"
 #include "nix/util/with-top.hh"
@@ -23,6 +26,8 @@
 #include "nix/store/outputs-query.hh"
 #include "nix/store/globals.hh"
 #include "nix/store/machines.hh"
+#include "nix/store/store-open.hh"
+#include "nix/store/worker-protocol.hh"
 
 #include <chrono>
 #include <algorithm>
@@ -709,6 +714,11 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
         co_return false;
     };
 
+    auto canBuildLocally = [&] {
+        return std::holds_alternative<LocalBuildCapability>(localBuildResult)
+               && (buildSlot || worker.buildSemaphore.canAcquireNow());
+    };
+
     auto tryHookLoop = [&]() -> Goal::Co<std::optional<Result>> {
         {
             PathLocks outputLocks;
@@ -718,8 +728,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
                     .builtOutputs = checkPathValidity(initialOutputs).second,
                 }};
 
-            switch (co_await tryBuildHook(
-                drvOptions, buildSlot || worker.buildSemaphore.canAcquireNow(), std::move(*hookSlot))) {
+            switch (co_await tryBuildHook(drvOptions, canBuildLocally(), std::move(*hookSlot))) {
             case rpAccept:
                 /* Yes, it has started doing so.  Wait until we get
                    EOF from the hook. The local build slot, if any, is
@@ -753,8 +762,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
                 if (valid)
                     break;
 
-                switch (co_await tryBuildHook(
-                    drvOptions, buildSlot || worker.buildSemaphore.canAcquireNow(), std::move(*hookSlot))) {
+                switch (co_await tryBuildHook(drvOptions, canBuildLocally(), std::move(*hookSlot))) {
                 case rpAccept:
                     /* Yes, it has started doing so.  Wait until we get
                        EOF from the hook. The local build slot, if any, is
@@ -843,6 +851,17 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::buildWithHook(
 #ifdef _WIN32 // TODO enable build hook on Windows
     unreachable();
 #else
+    worker.remoteMachines.reset();
+    if (remoteMachine) {
+        timings.startTime = time(nullptr); // inexact
+        auto failure = co_await buildRemotely(inputPaths);
+        timings.timesBuilt++;
+        timings.stopTime = time(nullptr);
+        if (failure)
+            co_return std::move(*failure);
+        co_return co_await finishRemoteBuild(initialOutputs, outputLocks);
+    }
+
     auto ex = co_await asio::this_coro::executor;
 
     AutoCloseStreamFD fromHook(ex);
@@ -1001,6 +1020,14 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::buildWithHook(
         co_return std::move(e);
     }
 
+    co_return co_await finishRemoteBuild(initialOutputs, outputLocks);
+#endif
+}
+
+#ifndef _WIN32
+Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::finishRemoteBuild(
+    std::map<std::string, InitialOutput> & initialOutputs, PathLocks & outputLocks)
+{
     /* Compute the FS closure of the outputs and register them as
        being valid. */
     auto builtOutputs =
@@ -1039,8 +1066,144 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::buildWithHook(
         .status = BuildResult::Success::Built,
         .builtOutputs = std::move(builtOutputs),
     };
-#endif
 }
+
+/**
+ * Run @p f on its own stack, so that it can use @p store without
+ * blocking the worker: whenever it has to wait for the other side, it is
+ * paused and other goals go on.
+ */
+static Goal::Co<void> runPausing(RemoteStore & store, std::function<void(asio::yield_context)> f)
+{
+    auto ex = co_await asio::this_coro::executor;
+    co_await asio::spawn(
+        ex,
+        std::allocator_arg,
+        boost::context::protected_fixedsize_stack(8 * 1024 * 1024),
+        [&](asio::yield_context yield) {
+            yield.throw_if_cancelled(true);
+            store.waitFd = [yield](Descriptor fd, std::string_view toWrite) {
+                asio::posix::stream_descriptor stream(yield.get_executor(), fd);
+                Finally release([&] { stream.release(); });
+                PushActivity noActivity(0);
+                if (toWrite.empty())
+                    stream.async_wait(stream.wait_read, yield);
+                else
+                    asio::async_write(stream, asio::buffer(toWrite), yield);
+            };
+            Finally reset([&] {
+                store.waitFd = {};
+                /* Asio itself pauses once more after this. */
+                yield.throw_if_cancelled(false);
+            });
+            f(yield);
+        },
+        asio::use_awaitable);
+}
+
+/**
+ * Passes on the messages of a machine, and writes the build log to the
+ * log file.
+ */
+struct RemoteLogger : Logger
+{
+    ActivityId root;
+    std::shared_ptr<BufferedSink> logSink;
+    std::map<ActivityId, Activity> activities;
+
+    void log(Verbosity lvl, std::string_view s) noexcept override
+    {
+        logger->log(lvl, s);
+    }
+
+    void logEI(const ErrorInfo & ei) noexcept override
+    {
+        logger->logEI(ei);
+    }
+
+    void startActivity(
+        ActivityId act,
+        Verbosity lvl,
+        ActivityType type,
+        const std::string & s,
+        std::span<const Field> fields,
+        ActivityId) noexcept override
+    {
+        activities.try_emplace(act, *logger, lvl, type, s, fields, root);
+    }
+
+    void stopActivity(ActivityId act) noexcept override
+    {
+        activities.erase(act);
+    }
+
+    void result(ActivityId act, ResultType type, std::span<const Field> fields) noexcept override
+    try {
+        if (auto i = activities.find(act); i != activities.end())
+            i->second.result(type, fields);
+        auto * s = fields.empty() ? nullptr : std::get_if<std::string>(&fields[0]);
+        if (!s || !logSink)
+            return;
+        if (type == resBuildLogLine)
+            (*logSink)(*s + "\n");
+        else if (type == resSetPhase) {
+            const auto logLine = nlohmann::json::object({{"action", "setPhase"}, {"phase", *s}});
+            (*logSink)("@nix " + logLine.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
+        }
+    } catch (...) {
+        ignoreExceptionInDestructor();
+    }
+};
+
+Goal::Co<std::optional<BuildError>> DerivationBuildingGoal::buildRemotely(const StorePathSet & inputPaths)
+{
+    LogFile logFile(worker.store, drvPath, settings.getLogFileSettings());
+    RemoteLogger remoteLogger;
+    remoteLogger.root = worker.act.id;
+    remoteLogger.logSink = logFile.sink;
+    auto machine = *std::exchange(remoteMachine, std::nullopt);
+    machine.store->messageLogger = &remoteLogger;
+
+    Activity act(
+        *logger,
+        lvlInfo,
+        actBuild,
+        fmt("building '%s' on '%s'", worker.store.printStorePath(drvPath), machine.storeUri),
+        std::to_array<Logger::Field>({worker.store.printStorePath(drvPath), machine.storeUri, 1, 1}));
+    mcRunningBuilds = std::make_unique<MaintainCount<uint64_t>>(worker.runningBuilds);
+    worker.updateProgress();
+
+    try {
+        co_await runPausing(*machine.store, [&](asio::yield_context yield) {
+            buildOnRemoteMachine(
+                ref{worker.store.shared_from_this()},
+                machine.store,
+                machine.storeUri,
+                drvPath,
+                inputPaths,
+                drv->outputs | std::views::keys | std::ranges::to<StringSet>(),
+                [&](Descriptor uploadLock) {
+                    for (int i = 0; i < 15 * 60 * 10; i++) {
+                        if (lockFile(uploadLock, ltWrite, false))
+                            return true;
+                        asio::steady_timer(yield.get_executor(), std::chrono::milliseconds(100)).async_wait(yield);
+                    }
+                    return false;
+                });
+        });
+    } catch (std::exception & e) {
+        if (isInterruptionException(std::current_exception()))
+            throw;
+        co_return BuildError(
+            BuildResult::Failure::MiscFailure,
+            "Cannot build '%s'.\nReason: %s%s",
+            Magenta(worker.store.printStorePath(drvPath)),
+            e.what(),
+            showKnownOutputs(worker.store, *drv));
+    }
+    co_return std::nullopt;
+}
+#endif
 
 Goal::Co<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoal::buildLocally(
     BuildTimings & timings,
@@ -1387,6 +1550,57 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
        doesn't work with eval store anyways. */
     if (worker.settings.buildHook.get().empty() || !worker.tryBuildHook || !worker.store.isValidPath(drvPath))
         co_return rpDecline;
+
+    /* A custom hook does everything itself. */
+    if (!worker.settings.buildHook.isOverridden()) {
+        if (!worker.remoteMachines)
+            worker.remoteMachines =
+                std::make_shared<Machines>(Machine::parseConfig({settings.thisSystem}, worker.settings.builders));
+        auto machines = worker.remoteMachines;
+
+        while (!machines->empty()) {
+            Machine * machine = nullptr;
+            AutoCloseFD slotLock;
+            bool rightType = selectRemoteMachine(
+                worker.store, *machines, drv->platform, drvOptions.getRequiredSystemFeatures(*drv), machine, slotLock);
+            if (!slotLock) {
+                if (rightType)
+                    co_return canBuildLocally ? rpDecline : rpPostpone;
+                /* If none is down, the hook tells the user why. */
+                if (std::ranges::all_of(*machines, &Machine::enabled))
+                    break;
+                co_return rpDecline;
+            }
+
+            /* Other machines still need the hook. */
+            auto storeUri = machine->storeUri.render();
+            if (!storeUri.starts_with("ssh-ng://"))
+                break;
+
+            try {
+                Activity act(*logger, lvlTalkative, actUnknown, fmt("connecting to '%s'", storeUri));
+
+                /* With more than one, starting the `ssh` master would block. */
+                auto uri = machine->completeStoreReference();
+                uri.params["max-connections"] = "1";
+                auto store = openStore(std::move(uri)).cast<RemoteStore>();
+                unsigned int protocol = 0;
+                co_await runPausing(*store, [&](asio::yield_context) { protocol = store->getProtocol(); });
+
+                /* Copying to older ones uses threads, which can't be paused. */
+                if (WorkerProto::Version::Number::fromWire(protocol) < WorkerProto::Version::Number{1, 32})
+                    break;
+
+                remoteMachine = RemoteMachine{std::move(storeUri), std::move(slotLock), store};
+                co_return rpAccept;
+            } catch (std::exception & e) {
+                if (isInterruptionException(std::current_exception()))
+                    throw;
+                printError("cannot build on '%s': %s", storeUri, e.what());
+                machine->enabled = false;
+            }
+        }
+    }
 
     if (!worker.hook || worker.hook->inUse)
         worker.hook = std::make_unique<HookInstance>(

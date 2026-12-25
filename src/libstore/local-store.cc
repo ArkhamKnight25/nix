@@ -103,6 +103,8 @@ bool LocalStoreConfig::getDefaultRequireSigs()
     return settings.requireSigs;
 }
 
+thread_local PathSet LocalStore::locksHeld;
+
 struct LocalStore::State::Stmts
 {
     /* Some precompiled SQLite statements. */
@@ -1205,7 +1207,8 @@ void LocalStore::addToStore(const ValidPathInfo & info, Source & source, RepairF
                 delTempDir.deletePath();
                 tempDirFd.close();
 
-                autoGC();
+                /* Remote builds run on the worker's thread, which shouldn't wait for this. */
+                autoGC(locksHeld.empty());
 
                 optimisePath(realPath, repair); // FIXME: combine with hashPath()
 

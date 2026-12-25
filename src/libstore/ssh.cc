@@ -169,8 +169,9 @@ std::unique_ptr<SSHMaster::Connection> SSHMaster::startCommand(OsStrings && comm
 
     auto conn = std::make_unique<Connection>();
 
+    bool canPause = waitFd && *waitFd;
     std::unique_ptr<Logger::Suspension> loggerSuspension;
-    if (!fakeSSH && !useMaster) {
+    if (!fakeSSH && !useMaster && !canPause) {
         loggerSuspension = std::make_unique<Logger::Suspension>(logger->suspend());
     }
 
@@ -202,15 +203,27 @@ std::unique_ptr<SSHMaster::Connection> SSHMaster::startCommand(OsStrings && comm
     if (logFD != INVALID_DESCRIPTOR)
         fdr.push_back({.from = logFD, .to = FdRedirection::stdError});
 
+    auto env = createSSHEnv();
+    if (canPause) {
+        /* Ensure we don't get any SSH passphrase or host key popups. */
+        env.erase(OS_STR("DISPLAY"));
+        env.erase(OS_STR("SSH_ASKPASS"));
+    }
+
     conn->sshPid = spawnProgram(
         {
             .program = std::move(program),
             .lookupPath = true,
             .args = std::move(args),
-            .environment = createSSHEnv(),
+            .environment = std::move(env),
             .dieWithParent = false,
+            .setSid = canPause,
         },
         fdr);
+#ifndef _WIN32
+    /* Also kill what `ssh` started, e.g. for `ProxyJump`. */
+    conn->sshPid.setSeparatePG(canPause);
+#endif
 
     in.readSide.close();
     out.writeSide.close();
@@ -220,6 +233,8 @@ std::unique_ptr<SSHMaster::Connection> SSHMaster::startCommand(OsStrings && comm
     if (!fakeSSH && !useMaster && !isMasterRunning()) {
         std::string reply;
         try {
+            if (canPause)
+                (*waitFd)(out.readSide.get(), {});
             reply = readLine(out.readSide.get());
         } catch (EndOfFile & e) {
         }

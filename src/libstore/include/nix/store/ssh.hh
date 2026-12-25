@@ -5,6 +5,7 @@
 #include "nix/util/sync.hh"
 #include "nix/util/url.hh"
 #include "nix/util/processes.hh"
+#include "nix/util/serialise.hh"
 #include "nix/util/file-system.hh"
 
 namespace nix {
@@ -50,6 +51,12 @@ private:
     std::filesystem::path startMaster();
 
 public:
+
+    /**
+     * If set, `startCommand()` pauses the caller until the connection is
+     * established, without a terminal for `ssh`.
+     */
+    const WaitFd * waitFd = nullptr;
 
     SSHMaster(
         const ParsedURL::Authority & authority,

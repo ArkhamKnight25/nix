@@ -9,6 +9,7 @@
 #include "nix/expr/eval-settings.hh"
 #include "nix/store/globals.hh"
 #include "nix/cmd/legacy.hh"
+#include "nix/main/plugin.hh"
 #include "nix/main/shared.hh"
 #include "nix/store/store-open.hh"
 #include "nix/store/store-registration.hh"
@@ -32,6 +33,7 @@
 #include <nlohmann/json.hpp>
 
 #ifndef _WIN32
+#  include "nix/store/build/hook-instance.hh"
 #  include <sys/socket.h>
 #  include <ifaddrs.h>
 #  include <netdb.h>
@@ -52,6 +54,10 @@ namespace nix {
 extern std::string chrootHelperName;
 
 void chrootHelper(int argc, char ** argv);
+
+static RegisterLegacyCommand r_build_remote("build-remote", [](int argc, char ** argv) {
+    main_build_remote(argc, argv, initPlugins);
+});
 #endif
 
 /* Check if we have a non-loopback/link-local network interface. */

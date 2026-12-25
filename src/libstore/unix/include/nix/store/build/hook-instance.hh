@@ -4,6 +4,8 @@
 #include "nix/util/logging.hh"
 #include "nix/util/serialise.hh"
 #include "nix/util/processes.hh"
+#include "nix/store/machines.hh"
+#include "nix/store/store-api.hh"
 
 #include <chrono>
 #include <functional>
@@ -53,5 +55,38 @@ struct HookInstance
 
     ~HookInstance();
 };
+
+/**
+ * The default build hook.
+ */
+int main_build_remote(int argc, char ** argv, void (*initPlugins)());
+
+/**
+ * Find the best machine that can do a build now, and lock one of its
+ * slots.
+ *
+ * @return Whether there is such a machine, even if it has no free slot.
+ */
+bool selectRemoteMachine(
+    Store & store,
+    Machines & machines,
+    const std::string & neededSystem,
+    const StringSet & requiredFeatures,
+    Machine *& bestMachine,
+    AutoCloseFD & bestSlotLock);
+
+/**
+ * Copy the inputs to a machine, build there and copy the outputs back.
+ *
+ * @param waitForUploadLock Returns false if that took too long.
+ */
+void buildOnRemoteMachine(
+    ref<Store> store,
+    ref<Store> sshStore,
+    const std::string & storeUri,
+    const std::optional<StorePath> & drvPath,
+    const StorePathSet & inputs,
+    const StringSet & wantedOutputs,
+    fun<bool(Descriptor)> waitForUploadLock);
 
 } // namespace nix

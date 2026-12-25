@@ -7,6 +7,7 @@
 #include "nix/store/derivation/options.hh"
 #include "nix/store/build/derivation-building-misc.hh"
 #include "nix/store/store-api.hh"
+#include "nix/store/remote-store.hh"
 #include "nix/store/pathlocks.hh"
 #include "nix/store/build/goal.hh"
 #include "nix/store/build/worker.hh"
@@ -88,6 +89,25 @@ private:
         const StorePathSet & inputPaths,
         std::map<std::string, InitialOutput> & initialOutputs,
         PathLocks outputLocks);
+    Co<Result> finishRemoteBuild(std::map<std::string, InitialOutput> & initialOutputs, PathLocks & outputLocks);
+
+    /**
+     * An `ssh-ng` machine that `tryBuildHook()` connected to.
+     */
+    struct RemoteMachine
+    {
+        std::string storeUri;
+        AutoCloseFD slotLock;
+        ref<RemoteStore> store;
+    };
+
+    std::optional<RemoteMachine> remoteMachine;
+
+    /**
+     * Build on `remoteMachine`, without a hook.
+     */
+    Co<std::optional<BuildError>> buildRemotely(const StorePathSet & inputPaths);
+
     Co<LocalBuildOutcome> buildLocally(
         BuildTimings & timings,
         LocalBuildCapability localBuildCap,

@@ -109,6 +109,7 @@ boost = dependency(
   'boost',
   modules : [
     'container',
+    'context',
     # Shouldn't list, because can header-only, and Meson currently looks for libs
     #'regex',
     'url',

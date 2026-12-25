@@ -87,12 +87,16 @@ ref<RemoteStore::Connection> RemoteStore::openConnectionWrapper()
 
 void RemoteStore::initConnection(Connection & conn)
 {
+    conn.to.waitFd = conn.from.waitFd = &waitFd;
+    conn.messageLogger = &messageLogger;
+
     /* Send the magic greeting, check for the reply. */
     try {
         conn.from.endOfFileError = "Nix daemon disconnected unexpectedly (maybe it crashed?)";
 
         StringSink saved;
         TeeSource tee(conn.from, saved);
+        bool protocolMismatch = false;
         try {
             // The following features aren't in the `latest` constant because it is
             // shared with the daemon, which only adds the features under certain conditions.
@@ -106,6 +110,10 @@ void RemoteStore::initConnection(Connection & conn)
             if (conn.protoVersion.number < WorkerProto::minimum.number)
                 throw Error("the Nix daemon version is too old");
         } catch (SerialisationError & e) {
+            protocolMismatch = true;
+        }
+        /* Not in the `catch`, since pausing there is not safe with libc++. */
+        if (protocolMismatch) {
             /* In case the other side is waiting for our input, close
                it. */
             conn.closeWrite();

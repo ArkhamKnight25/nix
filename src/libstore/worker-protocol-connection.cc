@@ -44,6 +44,8 @@ WorkerProto::BasicClientConnection::processStderrReturn(Sink * sink, Source * so
 
     std::exception_ptr ex;
 
+    auto logger = messageLogger && *messageLogger ? *messageLogger : nix::logger;
+
     while (true) {
 
         if (!block && !from.hasData())
@@ -103,10 +105,8 @@ WorkerProto::BasicClientConnection::processStderrReturn(Sink * sink, Source * so
             logger->result(act, type, fields);
         }
 
-        else if (msg == STDERR_LAST) {
-            assert(block);
+        else if (msg == STDERR_LAST && block)
             break;
-        }
 
         else
             throw Error("got unknown message type %x from Nix daemon", msg);
