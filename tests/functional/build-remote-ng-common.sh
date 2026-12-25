@@ -25,6 +25,9 @@ clients=()
 
 mkdir "$sync" "$bin"
 export PATH="$bin:$PATH"
+# One report for each process, apart from those of the other tests. The last
+# value counts.
+export ASAN_OPTIONS="${ASAN_OPTIONS-}:log_path=$TEST_ROOT/asan-log"
 
 cleanUp() {
     local status=$? pid report
@@ -37,13 +40,10 @@ cleanUp() {
     if [[ $status -ne 0 && $status -ne 77 ]]; then
         echo "--- end of the client's log ---" >&2
         tail -c 100000 "$log" >&2
-        # The sanitizers write their reports to files, those of all tests to the
-        # same directory.
-        for report in "$_NIX_TEST_BUILD_DIR"/asan-log.*; do
-            if command grep -q -e "ERROR: " -e "runtime error: " "$report" 2> /dev/null; then
-                echo "--- $report ---" >&2
-                head -c 30000 "$report" >&2
-            fi
+        for report in "$TEST_ROOT"/asan-log.*; do
+            [[ -e $report ]] || continue
+            echo "--- $report ---" >&2
+            cat "$report" >&2
         done
     fi
     killDaemon
