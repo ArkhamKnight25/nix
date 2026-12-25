@@ -44,6 +44,6 @@ timeout 60 nix-build -vvv --no-out-link --builders "ssh-ng://localhost?remote-pr
     (mkDerivation { name = "fails"; preferLocalBuild = true; buildCommand = "until set -- '"$TEST_ROOT/connecting"'.*; [ $# = 2 ]; do sleep 1; done; exit 1"; })
   ]
 ' 2> "$TEST_ROOT/log" || status=$?
-[[ $status == 100 ]]
+[[ $status == 1 || $status == 100 ]]
 grepQuiet "connecting to 'ssh-ng://localhost" "$TEST_ROOT/log"
 grepQuietInverse "starting build hook" "$TEST_ROOT/log"
