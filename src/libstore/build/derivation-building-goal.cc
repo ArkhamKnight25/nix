@@ -1403,17 +1403,13 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
         /* Read the first line of input, which should be a word indicating
            whether the hook wishes to perform the build. */
         std::string reply;
-        AutoCloseStreamFD fromHook(co_await asio::this_coro::executor);
-        auto fromHookFd = dupDescriptor(worker.hook->fromHook.readSide.get());
-        fromHook = fromHookFd;
+        AutoCloseStreamFD fromHook(
+            co_await asio::this_coro::executor, dupDescriptor(worker.hook->fromHook.readSide.get()).release());
         while (true) {
             std::string s;
-            while (!s.ends_with('\n')) {
-                char c;
+            for (char c = 0; c != '\n'; s += c)
                 if (!co_await readChild(fromHook, asio::buffer(&c, 1)))
                     throw EndOfFile("unexpected end-of-file while reading the response from the build hook");
-                s += c;
-            }
             s.pop_back();
             if (handleJSONLogMessage(s, worker.act, worker.hook->activities, "the build hook", true))
                 ;
