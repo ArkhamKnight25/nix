@@ -7,7 +7,7 @@ TODO_NixOS
 
 cat > "$TEST_ROOT/hook.sh" <<EOF
 #!/bin/sh
-printf "# decline-"
+printf "# decline-" | tee "$TEST_ROOT/asked"
 timeout 60 sh -c 'until [ -e "$TEST_ROOT/marker" ]; do sleep 1; done' && echo permanently
 EOF
 chmod +x "$TEST_ROOT/hook.sh"
@@ -22,3 +22,4 @@ nix-build --no-out-link --option build-hook "$TEST_ROOT/hook.sh" -E '
     (mkDerivation { name = "local"; preferLocalBuild = true; inherit dep; buildCommand = "touch '"$TEST_ROOT/marker"'; echo > $out"; })
   ]
 '
+[[ -e "$TEST_ROOT/asked" ]]
