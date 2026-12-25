@@ -128,7 +128,7 @@ private:
      */
     Co<HookReply> tryBuildHook(
         const DerivationOptions<StorePath> & drvOptions,
-        bool canBuildLocally,
+        fun<bool()> canBuildLocally,
         std::optional<AsyncSemaphore::Handle> hookSlot);
 
     BuildError logLimitExceeded();
