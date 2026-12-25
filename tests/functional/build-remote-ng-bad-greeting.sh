@@ -88,4 +88,4 @@ grepQuiet "building '.*' on 'ssh-ng://localhost'" "$log"
 # Without a good machine, the build fails, but only after all have been tried.
 runClient 100 --argstr tag bad --builders "$machines"
 checkErrors
-grepQuiet "Unable to build with a primary store that isn't a local store" "$log"
+grepQuiet "local builds are disabled" "$log"

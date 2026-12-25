@@ -23,10 +23,10 @@ NIX
 
 down="ssh-ng://localhost?remote-program=no-such-program"
 
-# The only machine is down, and the client's store cannot build.
+# The only machine is down, and the client may not build.
 runClient 100 -A simple --builders "$down - - 1 1"
 [[ $(grep -c "cannot build on '$down'" "$log") -eq 1 ]]
-grepQuiet "Unable to build with a primary store that isn't a local store" "$log"
+grepQuiet "local builds are disabled" "$log"
 grepQuietInverse "building '.*' on '" "$log"
 noHelper
 
@@ -36,7 +36,6 @@ grepQuiet "bad machine specification: failed to convert column #3 in a row" "$lo
 noHelper
 
 # So it has if a local build is possible, which must not hide it.
-store="$TEST_ROOT/client"
 runClient 1 -A simple -j2 --builders "ssh-ng://localhost - - notanumber 1"
 grepQuiet "bad machine specification: failed to convert column #3 in a row" "$log"
 

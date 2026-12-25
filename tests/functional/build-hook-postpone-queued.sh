@@ -31,7 +31,9 @@ with import ./lib.nix;
 NIX
 
 # Another client's build has the machine's only slot until the end. Both clients
-# use the state directory of the test, where the locks of the slots are.
+# use the state directory of the test, where the locks of the slots are, but not
+# the same store, since the machine builds in the second one's.
+store="file://$TEST_ROOT/cache?compression=none"
 startClient --argstr tag "" -A holder --builders "ssh-ng://localhost - - 1 1"
 waitUntil marked 1 holding
 holder=$client

@@ -5,13 +5,13 @@
 # ssh: it starts the program of the machine, usually `nix-daemon`, as a child.
 # That builds in the test's store.
 #
-# The client's store is a binary cache by default. So the worker always runs in
-# the client, even when the test uses a daemon, and cannot build anything itself.
+# The client has a store of its own by default. So the worker always runs in the
+# client, even when the test uses a daemon. `-j0` keeps it from building itself.
 
 TODO_NixOS
 requireDaemonNewerThan "2.37.0pre20261225"
 
-store="file://$TEST_ROOT/cache?compression=none"
+store="$TEST_ROOT/client"
 
 # Marker files that builds, machines and the test leave for each other.
 sync="$TEST_ROOT/sync"

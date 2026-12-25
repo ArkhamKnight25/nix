@@ -39,7 +39,7 @@ cat > "$bin/wrapper" <<'SH'
 exec nix __build-remote "$@"
 SH
 chmod +x "$bin/wrapper"
-store="file://$TEST_ROOT/cache?compression=none"
+store="$TEST_ROOT/client"
 runClient 0 --argstr tag nix --option build-hook "$bin/wrapper" \
     --builders "ssh-ng://localhost - - 2 1"
 checkOutputs 2

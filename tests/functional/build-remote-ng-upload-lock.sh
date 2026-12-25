@@ -32,8 +32,9 @@ in
 [ (one "a") (one "b") (two (two "" "a") "b") ]
 NIX
 
-mkdir -p "$NIX_STATE_DIR/current-load"
-exec {lock}> "$NIX_STATE_DIR/current-load/ssh-ng:__localhost?remote-program=one.upload-lock"
+currentLoad="$store/nix/var/nix/current-load"
+mkdir -p "$currentLoad"
+exec {lock}> "$currentLoad/ssh-ng:__localhost?remote-program=one.upload-lock"
 flock -x "$lock"
 
 startClient --builders "ssh-ng://localhost?remote-program=one - - 2 1 one one ; ssh-ng://localhost?remote-program=two - - 1 1 two two"

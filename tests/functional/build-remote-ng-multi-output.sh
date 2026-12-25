@@ -38,13 +38,18 @@ many.all ++ [
 ]
 NIX
 
-# A store that has no locks for its outputs, and one that has them.
+# Copying to a binary cache would block the worker, so the helper does that.
 for tag in cache client; do
+    [[ $tag == client ]] || store="file://$TEST_ROOT/cache?compression=none"
     [[ $tag == cache ]] || store="$TEST_ROOT/client"
     runClient 0 --argstr tag "$tag" --builders "ssh-ng://localhost - - 1 1"
     checkOutputs 7
     [[ $(grep -c "building '.*' on 'ssh-ng://localhost'" "$log") -eq 2 ]]
-    noHelper
+    if [[ $tag == cache ]]; then
+        [[ $(grep -c "hook reply is 'accept'" "$log") -eq 2 ]]
+    else
+        noHelper
+    fi
     user=$(tail -n 1 "$outPaths")
     [[ $(nix store cat --store "$store" "$user") == end ]]
 done

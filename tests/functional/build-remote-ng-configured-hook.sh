@@ -25,7 +25,7 @@ chmod +x "$bin/declines"
 
 echo "build-hook = $bin/declines" >> "$test_nix_conf"
 
-# The client's store cannot build, so with the hook declining, nobody can. If the
+# The client may not build, so with the hook declining, nobody can. If the
 # client succeeds, it has ignored the hook and used the machine.
 runClient 100 --builders "ssh-ng://localhost - - 1 1"
 [[ -e $sync/declines-ran ]] || fail "the hook from nix.conf was ignored"
