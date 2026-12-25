@@ -25,19 +25,21 @@ nix-build --no-out-link --option build-hook "$TEST_ROOT/hook.sh" -E '
 # A machine that never answers.
 cat > "$TEST_ROOT/hangs.sh" <<EOF
 #!/bin/sh
-touch "$TEST_ROOT/connecting"
+touch "$TEST_ROOT/connecting.\$\$"
 exec sleep 1000
 EOF
 chmod +x "$TEST_ROOT/hangs.sh"
 
-# Other builds go on while a remote build logs in, and a failure stops it.
+# Both remote builds log in at once, other builds go on meanwhile, and a
+# failure stops the remote ones.
 status=0
 # shellcheck disable=SC2016
-timeout 60 nix-build -vvv --no-out-link --builders "ssh-ng://localhost?remote-program=$TEST_ROOT/hangs.sh" -E '
+timeout 60 nix-build -vvv --no-out-link --builders "ssh-ng://localhost?remote-program=$TEST_ROOT/hangs.sh - - 2" -E '
   with import '"${config_nix}"';
   [
-    (mkDerivation { name = "remote"; buildCommand = "echo > $out"; })
-    (mkDerivation { name = "fails"; preferLocalBuild = true; buildCommand = "until [ -e '"$TEST_ROOT/connecting"' ]; do sleep 1; done; exit 1"; })
+    (mkDerivation { name = "remote-1"; buildCommand = "echo > $out"; })
+    (mkDerivation { name = "remote-2"; buildCommand = "echo > $out"; })
+    (mkDerivation { name = "fails"; preferLocalBuild = true; buildCommand = "until set -- '"$TEST_ROOT/connecting"'.*; [ $# = 2 ]; do sleep 1; done; exit 1"; })
   ]
 ' 2> "$TEST_ROOT/log" || status=$?
 [[ $status != 0 && $status != 124 ]]

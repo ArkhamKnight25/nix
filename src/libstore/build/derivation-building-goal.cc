@@ -1541,7 +1541,9 @@ BuildError DerivationBuildingGoal::fixupBuilderFailureErrorMessage(BuilderFailur
 }
 
 Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
-    const DerivationOptions<StorePath> & drvOptions, bool canBuildLocally, AsyncSemaphore::Handle hookSlot)
+    const DerivationOptions<StorePath> & drvOptions,
+    bool canBuildLocally,
+    std::optional<AsyncSemaphore::Handle> hookSlot)
 {
 #ifdef _WIN32 // TODO enable build hook on Windows
     co_return rpDecline;
@@ -1556,6 +1558,7 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
         if (!worker.remoteMachines)
             worker.remoteMachines =
                 std::make_shared<Machines>(Machine::parseConfig({settings.thisSystem}, worker.settings.builders));
+        /* Other goals may replace the worker's list while we log in. */
         auto machines = worker.remoteMachines;
 
         while (!machines->empty()) {
@@ -1578,6 +1581,12 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
                 break;
 
             try {
+                hookSlot.reset();
+                auto loginSlot = co_await worker.loginSemaphore.asyncAcquire();
+                /* Another goal may have found out meanwhile that it is down. */
+                if (!machine->enabled)
+                    continue;
+
                 Activity act(*logger, lvlTalkative, actUnknown, fmt("connecting to '%s'", storeUri));
 
                 /* With more than one, starting the `ssh` master would block. */
@@ -1601,6 +1610,9 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
             }
         }
     }
+
+    if (!hookSlot)
+        hookSlot = co_await worker.hookSemaphore.asyncAcquire();
 
     if (!worker.hook || worker.hook->inUse)
         worker.hook = std::make_unique<HookInstance>(
