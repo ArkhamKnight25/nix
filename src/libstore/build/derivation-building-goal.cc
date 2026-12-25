@@ -728,7 +728,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
                     .builtOutputs = checkPathValidity(initialOutputs).second,
                 }};
 
-            switch (co_await tryBuildHook(drvOptions, canBuildLocally(), std::move(*hookSlot))) {
+            switch (co_await tryBuildHook(drvOptions, canBuildLocally, std::move(*hookSlot))) {
             case rpAccept:
                 /* Yes, it has started doing so.  Wait until we get
                    EOF from the hook. The local build slot, if any, is
@@ -762,7 +762,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
                 if (valid)
                     break;
 
-                switch (co_await tryBuildHook(drvOptions, canBuildLocally(), std::move(*hookSlot))) {
+                switch (co_await tryBuildHook(drvOptions, canBuildLocally, std::move(*hookSlot))) {
                 case rpAccept:
                     /* Yes, it has started doing so.  Wait until we get
                        EOF from the hook. The local build slot, if any, is
@@ -1555,7 +1555,7 @@ BuildError DerivationBuildingGoal::fixupBuilderFailureErrorMessage(BuilderFailur
 
 Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
     const DerivationOptions<StorePath> & drvOptions,
-    bool canBuildLocally,
+    fun<bool()> canBuildLocally,
     std::optional<AsyncSemaphore::Handle> hookSlot)
 {
 #ifdef _WIN32 // TODO enable build hook on Windows
@@ -1583,7 +1583,7 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
                 worker.store, *machines, drv->platform, drvOptions.getRequiredSystemFeatures(*drv), machine, slotLock);
             if (!slotLock) {
                 if (rightType)
-                    co_return canBuildLocally ? rpDecline : rpPostpone;
+                    co_return canBuildLocally() ? rpDecline : rpPostpone;
                 /* If none is down, the hook tells the user why. */
                 if (std::ranges::all_of(*machines, &Machine::enabled))
                     break;
@@ -1637,8 +1637,8 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
         worker.hook->inUse = true;
 
         /* Send the request to the hook. */
-        worker.hook->sink << "try" << (canBuildLocally ? 1 : 0) << drv->platform << worker.store.printStorePath(drvPath)
-                          << drvOptions.getRequiredSystemFeatures(*drv);
+        worker.hook->sink << "try" << (canBuildLocally() ? 1 : 0) << drv->platform
+                          << worker.store.printStorePath(drvPath) << drvOptions.getRequiredSystemFeatures(*drv);
         worker.hook->sink.flush();
 
         /* Read the first line of input, which should be a word indicating
@@ -1648,18 +1648,14 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
         auto fromHookFd = dupDescriptor(worker.hook->fromHook.readSide.get());
         fromHook = fromHookFd;
         while (true) {
-            /* The wait may end too early. */
-            do
-                co_await fromHook.async_wait(AutoCloseStreamFD::wait_read, asio::use_awaitable);
-            while (!FdSource(worker.hook->fromHook.readSide.get()).hasData());
-            auto s = [&]() {
-                try {
-                    return readLine(worker.hook->fromHook.readSide.get());
-                } catch (Error & e) {
-                    e.addTrace({}, "while reading the response from the build hook");
-                    throw;
-                }
-            }();
+            std::string s;
+            while (!s.ends_with('\n')) {
+                char c;
+                if (!co_await readChild(fromHook, asio::buffer(&c, 1)))
+                    throw EndOfFile("unexpected end-of-file while reading the response from the build hook");
+                s += c;
+            }
+            s.pop_back();
             if (handleJSONLogMessage(s, worker.act, worker.hook->activities, "the build hook", true))
                 ;
             else if (s.substr(0, 2) == "# ") {

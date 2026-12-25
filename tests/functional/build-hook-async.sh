@@ -7,7 +7,8 @@ TODO_NixOS
 
 cat > "$TEST_ROOT/hook.sh" <<EOF
 #!/bin/sh
-timeout 60 sh -c 'until [ -e "$TEST_ROOT/marker" ]; do sleep 1; done' && echo "# decline-permanently"
+printf "# decline-"
+timeout 60 sh -c 'until [ -e "$TEST_ROOT/marker" ]; do sleep 1; done' && echo permanently
 EOF
 chmod +x "$TEST_ROOT/hook.sh"
 
