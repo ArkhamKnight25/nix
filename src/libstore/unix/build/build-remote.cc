@@ -117,16 +117,14 @@ bool selectRemoteMachine(
         }
     }
 
-    if (!bestSlotLock)
-        return rightType;
-
+    if (bestSlotLock)
 #ifdef __APPLE__
-    futimes(bestSlotLock.get(), NULL);
+        futimes(bestSlotLock.get(), NULL);
 #else
-    futimens(bestSlotLock.get(), NULL);
+        futimens(bestSlotLock.get(), NULL);
 #endif
 
-    return true;
+    return rightType;
 }
 
 int main_build_remote(int argc, char ** argv, void (*initPlugins)())

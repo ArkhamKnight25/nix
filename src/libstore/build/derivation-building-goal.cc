@@ -1091,8 +1091,14 @@ static Goal::Co<void> runPausing(RemoteStore & store, std::function<void(asio::y
                     do
                         stream.async_wait(stream.wait_read, yield);
                     while (!FdSource(fd).hasData());
-                else
-                    asio::async_write(stream, asio::buffer(toWrite), yield);
+                else {
+                    boost::system::error_code ec;
+                    asio::async_write(stream, asio::buffer(toWrite), yield[ec]);
+                    if (ec == asio::error::operation_aborted)
+                        throw boost::system::system_error(ec);
+                    if (ec)
+                        throw SystemError(ec, "writing to the machine");
+                }
             };
             Finally reset([&] {
                 store.waitFd = {};
@@ -1560,8 +1566,10 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
     if (worker.settings.buildHook.get().empty() || !worker.tryBuildHook || !worker.store.isValidPath(drvPath))
         co_return rpDecline;
 
-    /* A custom hook does everything itself. */
-    if (worker.settings.buildHook.get() == worker.settings.defaultBuildHook) {
+    /* A custom hook does everything itself, and copying to other stores
+       than a local one would block the worker. */
+    if (worker.settings.buildHook.get() == worker.settings.defaultBuildHook
+        && dynamic_cast<LocalStore *>(&worker.store)) {
         if (!worker.remoteMachines)
             worker.remoteMachines =
                 std::make_shared<Machines>(Machine::parseConfig({settings.thisSystem}, worker.settings.builders));
@@ -1612,8 +1620,8 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
             } catch (std::exception & e) {
                 if (isInterruptionException(std::current_exception()))
                     throw;
-                printError("cannot build on '%s': %s", storeUri, e.what());
-                machine->enabled = false;
+                if (std::exchange(machine->enabled, false))
+                    printError("cannot build on '%s': %s", storeUri, e.what());
             }
         }
     }
