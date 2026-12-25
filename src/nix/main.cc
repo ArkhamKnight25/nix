@@ -404,6 +404,7 @@ void mainWrapped(int argc, char ** argv)
             getNixBin({}).string(),
             "__build-remote",
         });
+    settings.getWorkerSettings().defaultBuildHook = settings.getWorkerSettings().buildHook.get();
 
     initNix();
     initGC();

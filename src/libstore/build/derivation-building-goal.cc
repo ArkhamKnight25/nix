@@ -1558,7 +1558,7 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
         co_return rpDecline;
 
     /* A custom hook does everything itself. */
-    if (!worker.settings.buildHook.isOverridden()) {
+    if (worker.settings.buildHook.get() == worker.settings.defaultBuildHook) {
         if (!worker.remoteMachines)
             worker.remoteMachines =
                 std::make_shared<Machines>(Machine::parseConfig({settings.thisSystem}, worker.settings.builders));

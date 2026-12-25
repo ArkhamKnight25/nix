@@ -132,6 +132,11 @@ public:
           > Change this setting only if you really know what you’re doing.
         )"};
 
+    /**
+     * The hook that comes with Nix. Any other one decides about all builds.
+     */
+    Strings defaultBuildHook;
+
     Setting<uint32_t> buildHookKillTimeout{
         this,
         500,
