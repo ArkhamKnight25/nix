@@ -1207,7 +1207,7 @@ void LocalStore::addToStore(const ValidPathInfo & info, Source & source, RepairF
                 delTempDir.deletePath();
                 tempDirFd.close();
 
-                /* Remote builds run on the worker's thread, which shouldn't wait for this. */
+                /* A remote build holds locks, and may run on the worker's thread, which must not wait for this. */
                 autoGC(locksHeld.empty());
 
                 optimisePath(realPath, repair); // FIXME: combine with hashPath()

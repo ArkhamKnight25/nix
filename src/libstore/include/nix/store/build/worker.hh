@@ -263,10 +263,10 @@ public:
     std::shared_ptr<Machines> remoteMachines;
 
     /**
-     * Semaphore limiting how many goals log in to machines at once, since
-     * `sshd` starts refusing connections at 10 (`MaxStartups`).
+     * For each machine, limits how many goals log in at once, since `sshd`
+     * starts refusing connections at 10 (`MaxStartups`).
      */
-    AsyncSemaphore loginSemaphore{ex, 8};
+    std::map<std::string, AsyncSemaphore> loginSlots;
 
     const Activity act;
     const Activity actDerivations;
