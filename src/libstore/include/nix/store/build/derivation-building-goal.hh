@@ -7,7 +7,6 @@
 #include "nix/store/derivation/options.hh"
 #include "nix/store/build/derivation-building-misc.hh"
 #include "nix/store/store-api.hh"
-#include "nix/store/remote-store.hh"
 #include "nix/store/pathlocks.hh"
 #include "nix/store/build/goal.hh"
 #include "nix/store/build/worker.hh"
@@ -19,6 +18,7 @@ using std::map;
 
 struct BuilderFailureError;
 struct ExternalBuilder;
+struct RemoteStore;
 #ifndef _WIN32 // TODO enable build hook on Windows
 struct HookInstance;
 struct DerivationBuilder;

@@ -47,7 +47,7 @@ struct HookInstance
     std::map<ActivityId, Activity> activities;
 
     /**
-     * Whether a goal is talking to this hook, or was cancelled doing so.
+     * Whether it still owes an answer, or has accepted a build: no other goal may ask it then.
      */
     bool inUse = false;
 

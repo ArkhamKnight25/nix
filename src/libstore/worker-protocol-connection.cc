@@ -44,7 +44,7 @@ WorkerProto::BasicClientConnection::processStderrReturn(Sink * sink, Source * so
 
     std::exception_ptr ex;
 
-    auto logger = messageLogger && *messageLogger ? *messageLogger : nix::logger;
+    auto logger = messageLogger && *messageLogger ? *messageLogger : nix::logger; // also for `printError`
 
     while (true) {
 

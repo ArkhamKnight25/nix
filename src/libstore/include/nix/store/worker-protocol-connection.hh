@@ -60,7 +60,7 @@ struct WorkerProto::BasicConnection
 
 struct WorkerProto::BasicClientConnection : WorkerProto::BasicConnection
 {
-    Logger ** messageLogger = nullptr;
+    Logger ** messageLogger = nullptr; // points to the one in `RemoteStore`, which is set later
 
     /**
      * Flush to direction

@@ -222,7 +222,7 @@ SSHMaster::startCommand(OsStrings && command, OsStrings && extraSshArgs, const W
         fdr);
 #ifndef _WIN32
     /* Also kill what `ssh` started, e.g. for `ProxyJump`. */
-    conn->sshPid.setSeparatePG(waitFd);
+    conn->sshPid.setSeparatePG(waitFd != nullptr);
 #endif
 
     in.readSide.close();

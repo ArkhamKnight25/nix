@@ -26,7 +26,7 @@
 #include "nix/store/outputs-query.hh"
 #include "nix/store/globals.hh"
 #include "nix/store/machines.hh"
-#include "nix/store/store-open.hh"
+#include "nix/store/remote-store.hh"
 #include "nix/store/worker-protocol.hh"
 
 #include <chrono>
@@ -660,8 +660,8 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
             }
         }
 
-        /* Taken before the output locks, so that nobody waits for those
-           while we wait for our turn. */
+        /* Taken before the output locks, so that a long queue here does not
+           hold them all. */
         if (forHook)
             hookSlot = co_await worker.hookSemaphore.asyncAcquire();
 
@@ -1067,11 +1067,11 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::finishRemoteBui
 }
 
 /**
- * Run @p f on its own stack, so that it can use @p store without
- * blocking the worker: whenever it has to wait for the other side, it is
- * paused and other goals go on.
+ * Run @p f on its own stack, as big as that of a process, so that it can
+ * use @p store without blocking the worker: whenever it has to wait for
+ * the other side, it is paused and other goals go on.
  */
-static Goal::Co<void> runPausing(RemoteStore & store, std::function<void(asio::yield_context)> f)
+static Goal::Co<void> runPausing(RemoteStore & store, fun<void(asio::yield_context)> f)
 {
     co_await asio::spawn(
         co_await asio::this_coro::executor,
@@ -1084,7 +1084,7 @@ static Goal::Co<void> runPausing(RemoteStore & store, std::function<void(asio::y
                 Finally release([&] { stream.release(); });
                 PushActivity noActivity(0);
                 if (toWrite.empty())
-                    /* The wait may end too early. */
+                    /* An old event, meant for an earlier stream, can end the wait. */
                     do
                         stream.async_wait(stream.wait_read, yield);
                     while (!FdSource(fd).hasData());
@@ -1203,10 +1203,10 @@ Goal::Co<std::optional<BuildError>> DerivationBuildingGoal::buildRemotely(const 
             throw;
         co_return BuildError(
             BuildResult::Failure::MiscFailure,
-            "Cannot build '%s'.\nReason: %s%s",
-            Magenta(worker.store.printStorePath(drvPath)),
-            e.what(),
-            showKnownOutputs(worker.store, *drv));
+            fmt("Cannot build '%s'.\nReason: %s%s",
+                Magenta(worker.store.printStorePath(drvPath)),
+                e.what(),
+                showKnownOutputs(worker.store, *drv)));
     }
     co_return std::nullopt;
 }
@@ -1563,8 +1563,7 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
 
     /* A custom hook does everything itself, and copying to other stores
        than a local one would block the worker. */
-    if (worker.settings.buildHook.get() == worker.settings.defaultBuildHook
-        && dynamic_cast<LocalStore *>(&worker.store)) {
+    if (worker.settings.buildHook.get().back() == "__build-remote" && dynamic_cast<LocalStore *>(&worker.store)) {
         if (!worker.remoteMachines)
             worker.remoteMachines =
                 std::make_shared<Machines>(Machine::parseConfig({settings.thisSystem}, worker.settings.builders));
@@ -1579,7 +1578,7 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
             if (!slotLock) {
                 if (rightType)
                     co_return localPossible && haveSlot() ? rpDecline : rpPostpone;
-                /* If none is down, the hook tells the user why. */
+                /* The hook tells the user why, but would log in again where that just failed. */
                 if (std::ranges::all_of(*machines, &Machine::enabled))
                     break;
                 co_return rpDecline;
@@ -1592,7 +1591,8 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
 
             try {
                 hookSlot.reset();
-                auto loginSlot = co_await worker.loginSemaphore.asyncAcquire();
+                auto ex = co_await asio::this_coro::executor;
+                auto loginSlot = co_await worker.loginSlots.try_emplace(storeUri, ex, 8).first->second.asyncAcquire();
                 /* Another goal may have found out meanwhile that it is down. */
                 if (!machine->enabled)
                     continue;
@@ -1640,7 +1640,7 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
             co_await asio::this_coro::executor, dupDescriptor(worker.hook->fromHook.readSide.get()).release());
         while (true) {
             std::string s;
-            for (char c = 0; c != '\n'; s += c)
+            for (char c = 0; c != '\n'; s += c) // the next line may be for `buildWithHook`
                 if (!co_await readChild(fromHook, asio::buffer(&c, 1)))
                     throw EndOfFile("unexpected end-of-file while reading the response from the build hook");
             s.pop_back();
@@ -1672,7 +1672,9 @@ Goal::Co<HookReply> DerivationBuildingGoal::tryBuildHook(
 
     } catch (SystemError & e) {
         if (e.is(std::errc::broken_pipe)) {
-            printError("build hook died unexpectedly: %s", chomp(drainFD(worker.hook->fromHook.readSide.get())));
+            printError(
+                "build hook died unexpectedly: %s",
+                chomp(drainFD(worker.hook->fromHook.readSide.get(), {.block = false})));
             worker.hook = 0;
             co_return rpDecline;
         } else

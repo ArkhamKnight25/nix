@@ -65,6 +65,7 @@ suites = [
       'build-hook-concurrent.sh',
       'build-hook-configured.sh',
       'build-hook-dies.sh',
+      'build-hook-dies-open-pipe.sh',
       'build-hook-interrupt.sh',
       'build-hook-partial-line.sh',
       'build-hook-postpone-queued.sh',

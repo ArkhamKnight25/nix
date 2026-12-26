@@ -69,7 +69,7 @@ StoreReference Machine::completeStoreReference() const
     }
 
     if (generic && (generic->scheme == "ssh" || generic->scheme == "ssh-ng")) {
-        storeUri.params["max-connections"] = "1";
+        storeUri.params["max-connections"] = "1"; // more would start an `ssh` master, which blocks
         if (sshKey)
             storeUri.params["ssh-key"] = sshKey->string();
         if (sshPublicHostKey != "")
